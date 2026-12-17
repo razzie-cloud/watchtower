@@ -1,0 +1,172 @@
+# Watchtower
+
+Watchtower checks public JSON feeds on demand. Open **Monitors → New monitor**,
+enter a name and a public HTTPS URL, then use **Test draft**. Start with an empty
+path for a small response. Pick an object key or zero-based array index from
+the result and test again. For larger responses, enter the path directly.
+The selected value must fit in 64 KiB. Download JSON preserves the exact value.
+
+**Run now** checks the saved definition. The default rule sends one inbox item
+when the value changes after the first successful observation. A threshold
+or equality rule can send an item on every match, including the first.
+Compare only and Extract only leave the inbox untouched. Test results are
+ephemeral. History shows final selected values, versions, step times and sizes.
+Opt in to retain partial selected previews. Clear history keeps the baseline.
+Reset baseline clears it. Editing steps starts a new baseline. Pause cancels
+the effect of pending runs, though a request already sent may finish remotely.
+
+## Running
+
+Use Go 1.27.4 and PostgreSQL. The parent Compose stack provides an authenticated
+Gateway, broker discovery and Air. Run `make local-up` there and open
+`http://watchtower.localhost:8080` with the configured local port. Direct
+startup uses `go run ./cmd/watchtower`. Configure the following environment
+variables or their corresponding lowercase, hyphenated flags.
+
+| Setting | Purpose |
+| --- | --- |
+| ORIGIN | Exact browser origin without a trailing slash |
+| LANDING_ORIGIN | Cloud home link |
+| ACCESS_GATEWAY_URL | Internal signing key discovery origin |
+| SERVICE_PORT | Listener, default 8080, flag `--port` |
+| POSTGRES_URI, POSTGRES_PASSWORD_FILE | Direct PostgreSQL URL and optional password file |
+| POSTGRES_URI_FROM, BROKER_TOKEN_FILE, BROKER_CA_FILE | Scoped broker discovery when no direct URI is set |
+| LOG_LEVEL | DEBUG, INFO, WARN or ERROR |
+
+Goose runs migrations under a PostgreSQL session lock. Back up the entire
+database as private data. Probes use a private host on the service port.
+Readiness checks PostgreSQL and Gateway signing keys. No user source is polled.
+
+## Processing contract
+
+Only a verified signed request can initiate a fetch. Mutations require the
+exact browser Origin and JSON bodies. GET /monitors and GET /notifications
+support HTMX fragments. POST /monitors/test previews a new draft.
+POST /monitors creates a monitor. PATCH and DELETE /monitors/{id} require
+the current revision. Under that path, POST /test tests draft steps and
+POST /runs takes a revision and a UUID request ID. It returns a synchronous
+result with a Location header. Retrying the UUID returns the retained run.
+GET /runs and /runs/{run} also support Accept application/json. Mutations
+pause, resume, clear-history and reset-baseline take revisions. Deletion,
+clearing and resetting require explicit confirmation. POST /notifications/{id}/read
+marks an item read.
+
+The v1 registry supports fetch → parse → select, optional single-field projection,
+optional compare, a condition and a final notification. Conditions support
+changed, above, below and typed equality. JSON numbers use exact decimals
+with signed 64-bit integer parts, up to 18 fractional places, exponents
+between −36 and 36 and at most 64 input characters. Object order is ignored.
+Array order and string types matter. Missing paths fail. JSON null is a value.
+The decoder rejects duplicate keys, NUL characters, excessive nesting and more
+than 20,000 values. No user-defined scripts or expression interpreter run.
+
+Network requests use HTTPS GET on port 443, one attempt, 10 seconds, 32 KiB
+headers and 1 MiB body. All resolved addresses must be public. The transport
+dials a checked IP with TLS for the original host. It ignores environment
+proxies and follows no redirects. Only supported JSON Accept headers are
+allowed. Use literal public URLs only. Query-name checks cannot recognize
+arbitrary secrets embedded in paths or values. Configure separate network
+egress controls before production use.
+
+Each replica has two execution slots. A PostgreSQL lease serializes each
+owner across replicas. A shared limiter permits one start per hostname per
+second. The owner has a one-second cooldown. The observation deadline is
+30 seconds. Monitor locks protect claim and completion, with no transaction
+held over the fetch. Generation, version and lease checks guard atomic
+completion. The bounded step list lives in the run's JSONB result. Inbox
+items keep the monitor and run IDs so links can expire independently.
+An interrupted manual observation expires as failed after 40 seconds on the
+next cleanup pass. A fresh request ID is needed to run it again.
+
+Each owner can keep 20 monitors. History defaults to 7 days, supports 1–30 days
+and keeps at most 100 runs per monitor and 32 MiB of stored result data per
+owner. Previews are capped at 2 KiB. Inbox items expire after 30 days or
+1,000 items per owner. The minute cleanup pass removes expired records and
+unused older definitions in batches. The active baseline survives history
+expiry. Deleting the monitor removes all related records.
+
+## Verification
+
+Run `go build ./...`, `go vet ./...`, `go test ./...` and `go test -race ./...`.
+Set TEST_DATABASE_URL to a disposable loopback PostgreSQL URL and
+CHROMIUM_EXECUTABLE_PATH to a Chromium binary for integration coverage.
+Tests create isolated schemas and use injected responses and loopback fixtures.
+Set WATCHTOWER_SCREENSHOTS to an existing directory to capture browser views.
+Build Dockerfile and Dockerfile.dev for runtime and Air respectively.
+
+Scheduling, asynchronous manual jobs, source credentials, webhooks and additional
+formats remain outside this synchronous release. See the parent release
+handoff for the Gateway review and deployment prerequisites.
+
+## Collections connection
+
+A saved monitor can append one selected value per eligible **Run now** to an
+existing collection owned by the same signed UUID. Choose every success, changed
+(requires Compare) or matched (requires a condition), then approve stable target
+field mappings in Collections. Inbox policy remains independent. Draft tests,
+failed/cancelled/superseded observations and replayed request IDs never create a
+new event. There are no schedules, backfills, bulk expansion or autonomous retries.
+
+Set both `COLLECTIONS_ORIGIN`/`--collections-origin` (the public browser origin)
+and `COLLECTIONS_INGEST_ORIGIN`/`--collections-ingest-origin` (the operator-fixed
+private origin), or leave both unset. The private client is separate from the
+public-source fetcher: no environment proxy, redirects, forwarded browser
+identity or user-configurable destination. Source HTTPS restrictions are unchanged.
+Parent Compose supplies `http://collections.localhost:${LOCAL_PORT}` and
+`http://collections:8082`; Swarm remains opt-in until both images are published.
+
+Pairing uses full-page browser navigation and fresh signed requests in both apps.
+Fragments are erased immediately and posted to the same origin; refreshing or
+losing a login handoff requires restarting from the monitor. A ten-minute pending
+row holds independent random state/verifier and the unchanged monitor revision,
+version, name and trigger. Redemption claims once across replicas. No Gateway
+assertion is forwarded, persisted or extended. The resulting per-connection secret
+is recoverable only in Watchtower's private database and never enters ordinary
+monitor/run DTOs, logs, metrics or browser storage. Collections stores its digest.
+
+Migration 2 adds pairings, connections and delivery rows; migration 3 retains bounded field-error codes. Local persistence
+precedes remote activation; ambiguous activation offers **Finish connection** on
+a later signed request. A lost exchange response consumes its code and needs a
+fresh pairing; the unused grant expires. Monitor definition/name edits suspend
+delivery and require mapping review. Reconnection never reroutes queued events.
+
+Observation completion atomically saves the baseline, inbox and an eligible
+serialized event using the database finish time and raw pipeline Output. It binds
+the connection revision/grant recorded at run claim. The owner queue holds at
+most 8 MiB; capacity failure records `queue_full` while the observation remains
+successful. Payloads expire with retained run history, clear-history and retention
+cleanup. Terminal outcomes clear their payload. Disconnect/replacement discards
+pending retries, and the interface explains that irreversible loss.
+
+After commit the signed run handler claims one delivery with a fifteen-second
+lease and a three-second HTTP budget. It skips work when the handler has too
+little time left. **Retry delivery** requires a new signed owner request and
+current revision, uses identical bytes/event ID, and performs no feed fetch,
+baseline update or notification. A lost response/process death remains retryable
+after lease expiry. Delivery status is separate from observation success.
+Collections' receipts survive 24-hour ordinary receipt cleanup and record deletion,
+so replay never recreates a deleted record.
+
+Monitor pause prevents new claims; an in-flight call may commit. Disconnect first
+blocks local claims, then requests private revocation. Outage leaves revocation
+pending with a Collections management link. A later generic 401 cannot prove
+revocation: check Collections and explicitly confirm local removal. A connected
+monitor cannot be deleted before completed disconnect or that explicit removal.
+Logout preserves connections; no network work starts without a signed request.
+A disabled account cannot start a signed manual run/retry, but its bearer channel
+cannot independently check Gateway status. Use Collections revocation when immediate
+receiver-side disablement is needed.
+
+Private HTTP requires trusted hosts, discovery, proxy and network path. An observer
+can copy the durable bearer secret until revoked; an active intermediary can
+change measurements or acknowledgements. Docker membership alone authenticates
+nothing, and deduplication only protects retries. This is a custom S256 flow,
+not OAuth compliance. Verified private TLS is the transport upgrade path.
+
+Protect full database backups as secrets. Roll out disabled compatible binaries
+and migrations first, enable Collections before Watchtower, and confirm registry
+consistency across replicas. Disable sending before the receiver. Revoke and
+reconnect after compromise. After restore keep ingestion off, invalidate restored
+Collections grants/codes, discard stale Watchtower pairings, secrets and queued
+payloads, and reconnect before resuming. Do not drop user records for rollback.
+See `docs/verification.md` and the parent `docs/plans/watchtower-collections.md`.

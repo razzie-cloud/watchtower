@@ -1,0 +1,126 @@
+{{define "page"}}<!doctype html><html lang="{{.Language.Tag}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"defaultSettleDelay":0,"allowScriptTags":false,"selfRequestsOnly":true}'><title>{{.Title}} · {{.T "Watchtower"}} · Razzie Cloud</title><link rel="icon" href="/static/razzie-cloud-logo-favicon.png"><link rel="stylesheet" href="/static/pico.min.css"><link rel="stylesheet" href="/static/watchtower.css"><link rel="stylesheet" href="/static/account-header.css"><script defer src="/static/htmx.min.js"></script><script defer src="/static/connections.js"></script><script defer src="/static/watchtower.js"></script></head><body><a href="#main" class="skip">{{.T "Skip to content"}}</a><header class="topbar"><div class="brand-group"><a class="brand" href="{{.Home}}" title="{{.T "Cloud home"}}"><img class="brand-mark" src="/static/razzie-cloud-logo.png" alt="" width="46" height="46">Razzie Cloud</a><a class="service-name" href="/monitors" hx-get="/monitors" hx-target="#watchtower-app" hx-swap="outerHTML">{{.T "Watchtower"}}</a></div><div class="topbar-right"><div class="identity" aria-label="{{.T "Signed-in account"}}"><svg class="icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg><div class="identity-copy"><a class="account-link" href="{{.Account}}" title="{{.T "Manage your account"}}"><strong title="{{.User.Name}}">{{.User.Name}}</strong></a>{{if .User.Admin}}<span class="badge green">{{.T "Administrator"}}</span>{{end}}</div></div></div></header>{{template "app" .}}<noscript><p>{{.T "Enable JavaScript to edit monitors."}}</p></noscript></body></html>{{end}}
+{{define "app"}}
+<main id="watchtower-app" tabindex="-1" data-state="{{.State}}" data-collections-origin="{{.CollectionsOrigin}}" data-screen="{{.Screen}}" data-messages="{{.Language.BrowserMessages}}" hx-boost="true" hx-target="#watchtower-app" hx-swap="outerHTML" hx-history="false" hx-sync="this:replace">
+<div id="main">
+<div class="tabs row">
+<a href="/monitors" {{if ne .Screen "inbox"}}aria-current="page"{{end}}>{{.T "Monitors"}}</a>
+<a href="/notifications" {{if eq .Screen "inbox"}}aria-current="page"{{end}}>{{.T "Inbox"}}</a>
+</div>
+<div class="row heading"><h1>{{.Title}}</h1>
+{{if eq .Screen "list"}}<a role="button" href="/monitors/new">{{.T "New monitor"}}</a>{{end}}
+{{if eq .Screen "history"}}<a href="/monitors/{{.Monitor.ID}}">{{.T "Edit monitor"}}</a>{{end}}
+{{if and (eq .Screen "editor") .Monitor.Revision}}<a href="/monitors/{{.Monitor.ID}}/runs">{{.T "History"}}</a>{{end}}
+</div>
+<p role="alert" id="feedback" hidden></p>
+{{if eq .Screen "connection-callback"}}
+<article><p id="connection-callback-status" role="status">{{.T "Completing the connection…"}}</p><a href="/monitors">{{.T "Return to monitors"}}</a></article>
+{{else if eq .Screen "list"}}
+{{range .Monitors}}
+<article class="card row" data-id="{{.ID}}" data-revision="{{.Revision}}">
+<div><h2><a href="/monitors/{{.ID}}">{{.Name}}</a></h2>
+<small>{{if .Paused}}{{$.T "Paused"}}{{else}}{{$.T "Manual"}}{{end}} · {{$.T "Last run"}} — {{$.T .Last}}</small></div>
+<div class="row">{{if .Paused}}<button data-action="resume">{{$.T "Resume"}}</button>{{else}}<button data-action="runs">{{$.T "Run now"}}</button><button class="secondary outline" data-action="pause">{{$.T "Pause"}}</button>{{end}}
+<a href="/monitors/{{.ID}}/runs">{{$.T "History"}}</a></div>
+</article>
+{{else}}<article>{{.T "Create a monitor to extract a value from a public JSON feed."}}</article>{{end}}
+{{else if eq .Screen "editor"}}
+<div class="panels">
+<form method="post" id="editor" hx-boost="false" novalidate>
+<article>
+<label>{{.T "Monitor name"}}<input name="name" maxlength="100" value="{{.Monitor.Name}}" autocomplete="off"></label>
+<h2>{{.T "Fetch JSON"}}</h2>
+<label>{{.T "Public HTTPS URL"}}<input name="url" type="url" autocomplete="off" spellcheck="false"></label>
+<label>{{.T "Accept header"}}<select name="accept"><option value="application/json">{{.T "application/json"}}</option><option value="application/vnd.github+json">{{.T "application/vnd.github+json"}}</option></select></label>
+<small>{{.T "Only public data. Never include a password, token or API key."}}</small>
+</article>
+<article>
+<h2>{{.T "Select a value"}}</h2>
+<p class="muted">{{.T "Leave the path empty for the entire response. Array indices start at zero."}}</p>
+<div id="path"></div>
+<div class="row"><button type="button" class="secondary outline" id="add-key">{{.T "Add key"}}</button><button type="button" class="secondary outline" id="add-index">{{.T "Add index"}}</button></div>
+</article>
+<article>
+<label><input name="project" type="checkbox" role="switch"> {{.T "Extract one field from the selected object"}}</label>
+<label id="property" hidden>{{.T "Field name"}}<input name="property" maxlength="256"></label>
+</article>
+<article>
+<h2>{{.T "Compare and notify"}}</h2>
+<label>{{.T "Inbox rule"}}<select name="rule">
+<option value="changed">{{.T "When the value changes"}}</option>
+<option value="none">{{.T "Compare only"}}</option>
+<option value="extract">{{.T "Extract only"}}</option>
+<option value="above">{{.T "Above a number"}}</option>
+<option value="below">{{.T "Below a number"}}</option>
+<option value="equals">{{.T "Equals a JSON value"}}</option></select></label>
+<div id="threshold" hidden><label>{{.T "JSON value"}}<input name="value" maxlength="2048"></label><small>{{.T "Every matching run sends a notification, including the first."}}</small></div>
+<small id="first">{{.T "The first successful run sets the baseline. Editing the pipeline starts a new baseline."}}</small>
+</article>
+<article>
+<label>{{.T "History in days (1–30, up to 100 runs)"}}<input type="number" min="1" max="30" name="days" value="{{.Monitor.Days}}"></label>
+<label><input name="previews" type="checkbox" role="switch" {{if .Monitor.Previews}}checked{{end}}> {{.T "Keep selected previews in history"}}</label>
+</article>
+<div class="row"><button type="submit">{{.T "Save monitor"}}</button>
+{{if .Monitor.Revision}}<button type="button" class="secondary outline" data-action="delete">{{.T "Delete"}}</button>{{end}}</div>
+</form>
+<aside>
+{{if .Monitor.Revision}}
+<article id="collection-connection">
+<h2>{{.T "Collections destination"}}</h2>
+{{if .Connection}}
+<p>{{.Connection.Collection}} · {{if eq .Connection.Source.Trigger "every"}}{{.T "Every successful run"}}{{else if eq .Connection.Source.Trigger "changed"}}{{.T "When the value changes"}}{{else}}{{.T "When the condition matches"}}{{end}}</p>
+<p>{{if eq .Connection.State "active"}}{{.T "Connected"}}{{else if eq .Connection.State "activating"}}{{.T "Awaiting activation"}}{{else if eq .Connection.State "revoking"}}{{.T "Revocation pending. Revoke in Collections to stop writes immediately."}}{{else if eq .Connection.State "suspended"}}{{.T "Mapping review required"}}{{else}}{{.T "Authorization failed. Reconnect or check registration."}}{{end}}</p>
+<div class="row">
+{{if eq .Connection.State "activating"}}<button data-connection-action="finish">{{.T "Finish connection"}}</button>{{end}}
+{{if eq .Connection.State "active"}}<button class="secondary outline" data-connection-action="reconnect">{{.T "Reconnect"}}</button>{{end}}
+<button class="secondary outline" data-connection-action="disconnect">{{if eq .Connection.State "revoking"}}{{.T "Retry revocation"}}{{else}}{{.T "Disconnect"}}{{end}}</button>
+{{if eq .Connection.State "revoking"}}<button class="secondary outline" data-connection-action="forget">{{.T "I revoked it in Collections. Remove locally."}}</button>{{end}}
+</div>
+{{end}}
+{{if or (not .Connection) (eq .Connection.State "suspended") (eq .Connection.State "blocked")}}
+{{if .CollectionsOrigin}}
+<label>{{.T "Delivery trigger"}}<select id="delivery-trigger"><option value="every">{{.T "Every successful run"}}</option><option value="changed">{{.T "When the value changes"}}</option><option value="matched">{{.T "When the condition matches"}}</option></select></label>
+<button data-connect>{{if .Connection}}{{.T "Review connection"}}{{else}}{{.T "Connect to Collections"}}{{end}}</button>
+{{else}}<p>{{.T "Collections ingestion is disabled by the operator."}}</p>{{end}}
+{{end}}
+<p><small>{{.T "Delivery retries expire with run history. Clearing history discards pending retries."}}</small></p>
+{{if .CollectionsOrigin}}<a href="{{.CollectionsOrigin}}/connections" hx-boost="false" rel="noreferrer">{{.T "Manage connections in Collections"}}</a>{{end}}
+</article>
+{{end}}
+<article><h2>{{.T "Test draft"}}</h2>
+<p>{{.T "Preview without saving history, changing the baseline or notifying anyone."}}</p>
+<button id="test" class="outline">{{.T "Test draft"}}</button>
+<div id="result" aria-live="polite"></div></article>
+{{if .Monitor.Revision}}
+<article><h2>{{.T "Saved monitor"}}</h2>
+<div class="row">{{if .Monitor.Paused}}<button data-action="resume">{{.T "Resume"}}</button>{{else}}<button data-action="runs">{{.T "Run now"}}</button><button class="secondary outline" data-action="pause">{{.T "Pause"}}</button>{{end}}</div>
+<hr><div class="row"><button class="secondary outline" data-action="clear-history">{{.T "Clear history"}}</button>
+<button class="secondary outline" data-action="reset-baseline">{{.T "Reset baseline"}}</button></div>
+</article>{{end}}
+</aside>
+</div>
+{{else if eq .Screen "history"}}
+<h2>{{.T "History"}}</h2>
+{{range .Runs}}
+<article>
+<div class="row heading"><strong>{{$.T .Status}}</strong><small>{{.Started.UTC.Format "2006-01-02 15:04:05 UTC"}} · {{$.T "Version"}} {{.Version}}</small></div>
+{{if .Failure}}<p>{{$.T .Failure}}</p>{{end}}
+{{if .Output}}<p>{{$.T .Type}} {{if .Notify}} · {{$.T "Notification sent"}}{{else if .Changed}} · {{$.T "Changed"}}{{end}}</p>
+<pre>{{.Output}}</pre><button class="secondary outline" data-download>{{$.T "Download JSON"}}</button>{{end}}
+{{if .Delivery}}<section class="delivery-result"><h3>{{$.T "Delivery"}}</h3><p>{{if eq .Delivery.Status "accepted"}}{{$.T "Record appended"}}{{else if eq .Delivery.Status "pending"}}{{$.T "Delivery pending. Retry without fetching again."}}{{else if eq .Delivery.Status "paused"}}{{$.T "Destination paused. Resume it in Collections, then retry."}}{{else if eq .Delivery.Status "quota_exceeded"}}{{$.T "Destination limit reached. Free space, then retry."}}{{else if eq .Delivery.Status "schema_changed"}}{{$.T "Mapping review required"}}{{else if eq .Delivery.Status "unauthorized"}}{{$.T "Authorization failed. Reconnect or check registration."}}{{else if eq .Delivery.Status "queue_full"}}{{$.T "Delivery queue full. This observation cannot be retried."}}{{else if eq .Delivery.Status "discarded"}}{{$.T "Delivery discarded"}}{{else if eq .Delivery.Status "event_conflict"}}{{$.T "Delivery bytes conflict. Check the connection."}}{{else}}{{$.T "The selected value does not fit the approved mapping."}}{{end}}</p>
+<p>{{$.T "Delivery attempts:"}} {{.Delivery.Attempts}}</p>
+{{if .Delivery.InFlight}}<small>{{$.T "Delivery is in progress. Reload after its lease expires."}}</small>{{else if .Delivery.Retryable}}<button class="secondary outline" data-retry-delivery="{{.ID}}">{{$.T "Retry delivery"}}</button>{{else if .Delivery.Retained}}<small>{{$.T "Resume the monitor or review its connection before retrying."}}</small>{{else if ne .Delivery.Status "accepted"}}<small>{{$.T "This delivery is no longer retryable."}}</small>{{end}}{{range $field,$code := .Delivery.FieldErrors}}<p><code>{{$field}}</code> — {{$.T "This value does not match the field type."}}</p>{{end}}</section>{{end}}
+{{if .Steps}}<details><summary>{{$.T "Step details"}}</summary>{{range .Steps}}<div class="row"><strong>{{$.T .Kind}}</strong><small>{{$.T "%d µs · %d B" .Micros .Bytes}}</small></div>{{if .Failure}}<p>{{$.T .Failure}}</p>{{end}}{{if .Preview}}<pre>{{.Preview}}</pre>{{end}}{{end}}</details>{{end}}
+</article>
+{{else}}<article>{{.T "No runs yet."}}</article>{{end}}
+{{else}}
+{{range .Notices}}
+<article class="row card" data-id="{{.ID}}">
+<div><h2>{{if .Retained}}<a href="/monitors/{{.Monitor}}/runs/{{.Run}}">{{.Name}}</a>{{else}}<a href="/monitors/{{.Monitor}}">{{.Name}}</a>{{end}}</h2>
+<p>{{$.T "The saved condition matched."}} {{if not .Retained}}{{$.T "Run details have expired."}}{{end}}</p>
+<small>{{.Created.UTC.Format "2006-01-02 15:04:05 UTC"}}</small></div>
+{{if not .Seen}}<button data-action="read">{{$.T "Mark as read"}}</button>{{end}}
+</article>
+{{else}}<article>{{.T "No notifications yet."}}</article>{{end}}
+{{end}}
+<div class="row">{{if .Back}}<a href="?page={{.Back}}">{{.T "Newer"}}</a>{{end}}{{if .Next}}<a href="?page={{.Next}}">{{.T "Older"}}</a>{{end}}</div>
+</div></main>{{end}}

@@ -1,0 +1,113 @@
+package app
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/razzie-cloud/watchtower/internal/config"
+	"github.com/razzie-cloud/watchtower/internal/store"
+	"github.com/razzie-cloud/watchtower/tests/browser"
+)
+
+func TestBrowser(t *testing.T) {
+	if os.Getenv("CHROMIUM_EXECUTABLE_PATH") == "" {
+		t.Skip("set CHROMIUM_EXECUTABLE_PATH")
+	}
+	for _, lang := range []string{"en", "hu"} {
+		t.Run(lang, func(t *testing.T) {
+			db := testDB(t)
+			s := store.WithTransport(db, transport(func(*http.Request) (*http.Response, error) { return response(`{"version":"<img src=x>"}`) }))
+			o := uuid.New()
+			id, e := s.Change(t.Context(), o, uuid.Nil, "create", sample(), false)
+			if e != nil {
+				t.Fatal(e)
+			}
+			signer := newTestSigner(t, testOrigin)
+			signer.admin = true
+			handler, e := New(config.Config{Origin: testOrigin, LandingOrigin: "https://home.example"}, s, signer.verifier, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			b := browser.Start(func(req browser.Request) browser.Response {
+				if !strings.HasPrefix(req.URL, testOrigin+"/") {
+					t.Errorf("external request")
+					return browser.Response{Status: 403}
+				}
+				r := httptest.NewRequest(req.Method, req.URL, strings.NewReader(req.PostData))
+				for k, v := range req.Headers {
+					r.Header.Set(k, v)
+				}
+				r.Header.Set("Accept-Language", lang)
+				signer.sign(r, testOrigin, o)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				headers := map[string]string{}
+				for k, v := range w.Header() {
+					if len(v) > 0 && k != "Content-Type" {
+						headers[k] = v[0]
+					}
+				}
+				if w.Code >= 400 {
+					t.Errorf("%s %s %d %s", req.Method, r.URL.Path, w.Code, w.Body.String())
+				}
+				return browser.Response{Status: w.Code, Type: w.Header().Get("Content-Type"), Body: w.Body.Bytes(), Headers: headers}
+			})
+			defer b.Close()
+			b.Call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `window.cspErrors=[];addEventListener('securitypolicyviolation',e=>cspErrors.push(e.violatedDirective));`})
+			for _, theme := range []string{"light", "dark"} {
+				b.Call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": theme}}})
+				for _, width := range []int{320, 390, 768, 1440} {
+					b.Viewport(width, 1000)
+					for _, path := range []string{"/monitors", "/monitors/" + id.String(), "/notifications", "/monitors/" + id.String() + "/runs"} {
+						b.Navigate(testOrigin + path)
+						b.Run(`await wait(()=>document.querySelector('[data-ready=yes]'));assert(document.documentElement.scrollWidth<=innerWidth,'overflow');assert(cspErrors.length===0,'CSP');const rect=s=>el(s).getBoundingClientRect();const account=el('.identity-copy > .account-link').getBoundingClientRect();
+                      const badge=el('.identity-copy > .badge.green').getBoundingClientRect();
+                      assert(badge.left>account.right&&badge.right<=innerWidth,'badge beside username');
+                      assert(Math.abs(account.y+account.height/2-badge.y-badge.height/2)<1,'badge centerline');
+                      const a=rect('.account-link'),i=rect('.identity svg');assert(Math.abs(a.y+a.height/2-i.y-i.height/2)<2,'shield alignment');if(document.querySelector('#editor')){assert(Math.abs(rect('[name=url]').left-rect('[name=accept]').left)<1,'field edge');assert(rect('[name=url]').height===rect('[name=accept]').height,'control height');assert(rect('#add-key').height===rect('#add-index').height,'button height')}`)
+						if path == "/monitors/"+id.String() || path == "/monitors" {
+							shot(t, b, fmt.Sprintf("%s-%s-%d-%t", lang, theme, width, path == "/monitors"), width)
+						}
+					}
+				}
+			}
+			b.Navigate(testOrigin + "/monitors")
+			b.Run(`window.shell=el('header');el('.card h2 a').click();await wait(()=>document.querySelector('#editor'));assert(window.shell===el('header'),'stable header');el('#test').click();await wait(()=>document.querySelector('#result pre'));assert(!document.querySelector('#result img'),'inert output');assert(el('#result pre').textContent.includes('img'),'preview');el('#add-index').click();el('.path-part:last-child button').click();assert(el('.path-part input').type==='number','keyboard order');el('.path-part button:last-child').click();assert(document.querySelectorAll('.path-part').length===1,'remove');el('[name=name]').value='Updated';el('button[type=submit]').click();`)
+			b.Run(`await wait(()=>document.querySelector('h1')?.textContent==='Updated');assert(window.shell===el('header'),'shell after save');`)
+			b.Run(`await wait(()=>!document.querySelector('.htmx-settling'));el('a[href="/notifications"]').click();
+             await wait(()=>location.pathname==='/notifications'&&!document.querySelector('#editor,.htmx-settling'));
+             history.back();await wait(()=>document.querySelector('#editor')&&document.querySelector('h1')?.textContent==='Updated');
+             await wait(()=>!document.querySelector('.htmx-settling'));assert(el('[name=name]').value==='Updated','fresh history');
+             const old=window.confirm;window.confirm=()=>false;
+             el('[name=name]').value='Keep draft';el('[name=name]').dispatchEvent(new Event('input',{bubbles:true}));
+             el('a[href="/notifications"]').click();await frame();
+             assert(el('[name=name]').value==='Keep draft','guard draft');window.confirm=old;`)
+			b.AssertNoErrors()
+		})
+	}
+}
+func shot(t *testing.T, b *browser.Browser, name string, width int) {
+	dir := os.Getenv("WATCHTOWER_SCREENSHOTS")
+	if dir == "" {
+		return
+	}
+	var v struct{ Data string }
+	if e := json.Unmarshal(b.Call("Page.captureScreenshot", map[string]any{"format": "png", "clip": map[string]any{"x": 0, "y": json.RawMessage(b.Eval("window.scrollY")), "width": width, "height": 1000, "scale": 0.5}}), &v); e != nil {
+		t.Fatal(e)
+	}
+	data, e := base64.StdEncoding.DecodeString(v.Data)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(dir, name+".png"), data, 0600); e != nil {
+		t.Fatal(e)
+	}
+}
