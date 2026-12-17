@@ -1,6 +1,6 @@
 # Watchtower
 
-Watchtower checks public JSON feeds on demand. Open **Monitors → New monitor**,
+Watchtower checks public JSON feeds on demand. Open **Monitors → Create monitor**,
 enter a name and a public HTTPS URL, then use **Test draft**. Start with an empty
 path for a small response. Pick an object key or zero-based array index from
 the result and test again. For larger responses, enter the path directly.

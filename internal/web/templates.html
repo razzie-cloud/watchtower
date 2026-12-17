@@ -6,10 +6,10 @@
 <a href="/monitors" {{if ne .Screen "inbox"}}aria-current="page"{{end}}>{{.T "Monitors"}}</a>
 <a href="/notifications" {{if eq .Screen "inbox"}}aria-current="page"{{end}}>{{.T "Inbox"}}</a>
 </div>
-<div class="row heading"><h1>{{.Title}}</h1>
-{{if eq .Screen "list"}}<a role="button" href="/monitors/new">{{.T "New monitor"}}</a>{{end}}
-{{if eq .Screen "history"}}<a href="/monitors/{{.Monitor.ID}}">{{.T "Edit monitor"}}</a>{{end}}
-{{if and (eq .Screen "editor") .Monitor.Revision}}<a href="/monitors/{{.Monitor.ID}}/runs">{{.T "History"}}</a>{{end}}
+<div class="row page-heading"><h1>{{.Title}}</h1>
+{{if eq .Screen "list"}}<a role="button" href="/monitors/new"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>{{.T "Create monitor"}}</a>{{end}}
+{{if eq .Screen "history"}}<a role="button" class="secondary outline" href="/monitors/{{.Monitor.ID}}">{{.T "Edit monitor"}}</a>{{end}}
+{{if and (eq .Screen "editor") .Monitor.Revision}}<a role="button" class="secondary outline" href="/monitors/{{.Monitor.ID}}/runs">{{.T "History"}}</a>{{end}}
 </div>
 <p role="alert" id="feedback" hidden></p>
 {{if eq .Screen "connection-callback"}}
@@ -20,7 +20,7 @@
 <div><h2><a href="/monitors/{{.ID}}">{{.Name}}</a></h2>
 <small>{{if .Paused}}{{$.T "Paused"}}{{else}}{{$.T "Manual"}}{{end}} · {{$.T "Last run"}} — {{$.T .Last}}</small></div>
 <div class="row">{{if .Paused}}<button data-action="resume">{{$.T "Resume"}}</button>{{else}}<button data-action="runs">{{$.T "Run now"}}</button><button class="secondary outline" data-action="pause">{{$.T "Pause"}}</button>{{end}}
-<a href="/monitors/{{.ID}}/runs">{{$.T "History"}}</a></div>
+<a role="button" class="secondary outline" href="/monitors/{{.ID}}/runs">{{$.T "History"}}</a></div>
 </article>
 {{else}}<article>{{.T "Create a monitor to extract a value from a public JSON feed."}}</article>{{end}}
 {{else if eq .Screen "editor"}}
@@ -60,7 +60,7 @@
 <label><input name="previews" type="checkbox" role="switch" {{if .Monitor.Previews}}checked{{end}}> {{.T "Keep selected previews in history"}}</label>
 </article>
 <div class="row"><button type="submit">{{.T "Save monitor"}}</button>
-{{if .Monitor.Revision}}<button type="button" class="secondary outline" data-action="delete">{{.T "Delete"}}</button>{{end}}</div>
+<a role="button" class="secondary outline" href="/monitors" hx-boost="true">{{.T "Cancel"}}</a></div>
 </form>
 <aside>
 {{if .Monitor.Revision}}
@@ -86,7 +86,7 @@
 {{if .CollectionsOrigin}}<a href="{{.CollectionsOrigin}}/connections" hx-boost="false" rel="noreferrer">{{.T "Manage connections in Collections"}}</a>{{end}}
 </article>
 {{end}}
-<article><h2>{{.T "Test draft"}}</h2>
+<article><h2>{{.T "Preview"}}</h2>
 <p>{{.T "Preview without saving history, changing the baseline or notifying anyone."}}</p>
 <button id="test" class="outline">{{.T "Test draft"}}</button>
 <div id="result" aria-live="polite"></div></article>
@@ -95,6 +95,7 @@
 <div class="row">{{if .Monitor.Paused}}<button data-action="resume">{{.T "Resume"}}</button>{{else}}<button data-action="runs">{{.T "Run now"}}</button><button class="secondary outline" data-action="pause">{{.T "Pause"}}</button>{{end}}</div>
 <hr><div class="row"><button class="secondary outline" data-action="clear-history">{{.T "Clear history"}}</button>
 <button class="secondary outline" data-action="reset-baseline">{{.T "Reset baseline"}}</button></div>
+<hr><button type="button" class="secondary outline" data-action="delete">{{.T "Delete monitor"}}</button>
 </article>{{end}}
 </aside>
 </div>
@@ -102,7 +103,7 @@
 <h2>{{.T "History"}}</h2>
 {{range .Runs}}
 <article>
-<div class="row heading"><strong>{{$.T .Status}}</strong><small>{{.Started.UTC.Format "2006-01-02 15:04:05 UTC"}} · {{$.T "Version"}} {{.Version}}</small></div>
+<div class="row run-heading"><strong>{{$.T .Status}}</strong><small>{{.Started.UTC.Format "2006-01-02 15:04:05 UTC"}} · {{$.T "Version"}} {{.Version}}</small></div>
 {{if .Failure}}<p>{{$.T .Failure}}</p>{{end}}
 {{if .Output}}<p>{{$.T .Type}} {{if .Notify}} · {{$.T "Notification sent"}}{{else if .Changed}} · {{$.T "Changed"}}{{end}}</p>
 <pre>{{.Output}}</pre><button class="secondary outline" data-download>{{$.T "Download JSON"}}</button>{{end}}

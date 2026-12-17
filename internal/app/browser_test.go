@@ -72,7 +72,26 @@ func TestBrowser(t *testing.T) {
                       const badge=el('.identity-copy > .badge.green').getBoundingClientRect();
                       assert(badge.left>account.right&&badge.right<=innerWidth,'badge beside username');
                       assert(Math.abs(account.y+account.height/2-badge.y-badge.height/2)<1,'badge centerline');
+                      const title=rect('h1'),action=document.querySelector('.page-heading [role=button]')?.getBoundingClientRect();
+                      if(action&&action.top<title.bottom)assert(Math.abs(action.y+action.height/2-title.y-title.height/2)<1,'heading alignment');
                       const a=rect('.account-link'),i=rect('.identity svg');assert(Math.abs(a.y+a.height/2-i.y-i.height/2)<2,'shield alignment');if(document.querySelector('#editor')){assert(Math.abs(rect('[name=url]').left-rect('[name=accept]').left)<1,'field edge');assert(rect('[name=url]').height===rect('[name=accept]').height,'control height');assert(rect('#add-key').height===rect('#add-index').height,'button height')}`)
+						if path == "/monitors" {
+							b.Run(`const offset=e=>{const r=document.createRange();r.selectNodeContents(e);const t=r.getBoundingClientRect(),b=e.getBoundingClientRect();return t.y+t.height/2-b.y-b.height/2;};
+                              const run=el('.card [data-action=runs]'),history=el('.card a[role=button]');
+                              assert(Math.abs(offset(run)-offset(history))<1,'button and link text centerlines');
+                              const icon=el('.page-heading svg'),r=document.createRange();r.selectNode(icon.nextSibling);
+                              const text=r.getBoundingClientRect(),svg=icon.getBoundingClientRect();
+                              assert(Math.abs(text.y+text.height/2-svg.y-svg.height/2)<1,'create icon and text centerlines');`)
+						}
+						if path == "/monitors/"+id.String() {
+							b.Run(`const save=el('#editor button[type=submit]'), cancel=el('#editor a[href="/monitors"]');
+                              assert(!document.querySelector('#editor [data-action=delete]')&&el('aside [data-action=delete]'),'delete separated from save');
+                              save.scrollIntoView({block:'center'});await frame();
+                              const a=save.getBoundingClientRect(),b=cancel.getBoundingClientRect();
+                              assert(a.height===b.height&&a.top===b.top,'save and cancel alignment '+JSON.stringify([a,b]));`)
+							shot(t, b, fmt.Sprintf("actions-%s-%s-%d", lang, theme, width), width)
+							b.Run(`window.scrollTo(0,0);await frame();`)
+						}
 						if path == "/monitors/"+id.String() || path == "/monitors" {
 							shot(t, b, fmt.Sprintf("%s-%s-%d-%t", lang, theme, width, path == "/monitors"), width)
 						}
@@ -80,6 +99,13 @@ func TestBrowser(t *testing.T) {
 				}
 			}
 			b.Navigate(testOrigin + "/monitors")
+			b.Run(`const header=el('header');el('a[href="/monitors/new"]').click();await wait(()=>document.querySelector('#editor'));
+              assert(!document.querySelector('[data-action=delete]'),'no delete on creation');
+              const name=el('[name=name]');name.value='Draft';name.dispatchEvent(new Event('input',{bubbles:true}));
+              const original=window.confirm;let prompted=false;window.confirm=()=>{prompted=true;return false};
+              el('#editor a[href="/monitors"]').click();await frame();assert(prompted&&name.isConnected,'keep draft');
+              window.confirm=()=>true;el('#editor a[href="/monitors"]').click();await wait(()=>document.querySelector('.card h2 a'));
+              window.confirm=original;assert(header===el('header')&&location.pathname==='/monitors','cancel returns to list');`)
 			b.Run(`window.shell=el('header');el('.card h2 a').click();await wait(()=>document.querySelector('#editor'));assert(window.shell===el('header'),'stable header');el('#test').click();await wait(()=>document.querySelector('#result pre'));assert(!document.querySelector('#result img'),'inert output');assert(el('#result pre').textContent.includes('img'),'preview');el('#add-index').click();el('.path-part:last-child button').click();assert(el('.path-part input').type==='number','keyboard order');el('.path-part button:last-child').click();assert(document.querySelectorAll('.path-part').length===1,'remove');el('[name=name]').value='Updated';el('button[type=submit]').click();`)
 			b.Run(`await wait(()=>document.querySelector('h1')?.textContent==='Updated');assert(window.shell===el('header'),'shell after save');`)
 			b.Run(`await wait(()=>!document.querySelector('.htmx-settling'));el('a[href="/notifications"]').click();

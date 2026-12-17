@@ -284,7 +284,7 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/monitors/new":
 		v.Screen = "editor"
-		v.Title = v.T("New monitor")
+		v.Title = v.T("Create monitor")
 		v.Monitor.Days = 7
 	default:
 		v.Monitor, e = a.store.Get(ctx, o, id)
