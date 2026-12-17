@@ -51,6 +51,14 @@ pause, resume, clear-history and reset-baseline take revisions. Deletion,
 clearing and resetting require explicit confirmation. POST /notifications/{id}/read
 marks an item read.
 
+In **Inbox**, filter by monitor, read status and age in whole days (blank or
+zero includes all ages). Jump to any page of ten results. **Delete all matches**
+asks for confirmation and covers every page, including unread items if selected.
+With no filters it clears the entire displayed inbox. DELETE /notifications
+requires JSON with Confirm set to true and 1–1,000 notification IDs. Only the
+signed owner's selected IDs are removed. New arrivals, monitors, run history,
+baselines and delivery retries are independent of this cleanup.
+
 The v1 registry supports fetch → parse → select, optional single-field projection,
 optional compare, a condition and a final notification. Conditions support
 changed, above, below and typed equality. JSON numbers use exact decimals

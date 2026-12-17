@@ -30,6 +30,10 @@ func TestBrowser(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			if _, e = db.Exec(`INSERT INTO notifications(owner,monitor,id,run,step,created,seen)
+ SELECT $1,$2,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now()-i*interval '1 day',i=14 FROM generate_series(1,14) i`, o, id); e != nil {
+				t.Fatal(e)
+			}
 			signer := newTestSigner(t, testOrigin)
 			signer.admin = true
 			handler, e := New(config.Config{Origin: testOrigin, LandingOrigin: "https://home.example"}, s, signer.verifier, nil)
@@ -75,6 +79,11 @@ func TestBrowser(t *testing.T) {
                       const title=rect('h1'),action=document.querySelector('.page-heading [role=button]')?.getBoundingClientRect();
                       if(action&&action.top<title.bottom)assert(Math.abs(action.y+action.height/2-title.y-title.height/2)<1,'heading alignment');
                       const a=rect('.account-link'),i=rect('.identity svg');assert(Math.abs(a.y+a.height/2-i.y-i.height/2)<2,'shield alignment');if(document.querySelector('#editor')){assert(Math.abs(rect('[name=url]').left-rect('[name=accept]').left)<1,'field edge');assert(rect('[name=url]').height===rect('[name=accept]').height,'control height');assert(rect('#add-key').height===rect('#add-index').height,'button height')}`)
+						if path == "/notifications" {
+							b.Run(`const controls=[...document.querySelectorAll('#filters select,#filters input,#filters button')].map(e=>e.getBoundingClientRect());
+ assert(controls.every(r=>r.height===controls[0].height)&&controls[2].top===controls[3].top,'filter alignment');`)
+							shot(t, b, fmt.Sprintf("inbox-%s-%s-%d", lang, theme, width), width)
+						}
 						if path == "/monitors" {
 							b.Run(`const offset=e=>{const r=document.createRange();r.selectNodeContents(e);const t=r.getBoundingClientRect(),b=e.getBoundingClientRect();return t.y+t.height/2-b.y-b.height/2;};
                               const run=el('.card [data-action=runs]'),history=el('.card a[role=button]');
@@ -97,6 +106,26 @@ func TestBrowser(t *testing.T) {
 						}
 					}
 				}
+			}
+			b.Navigate(testOrigin + "/notifications")
+			b.Run(`await wait(()=>document.querySelector('[data-ready=yes]'));
+ el('#filters [name=monitor]').selectedIndex=1;el('#filters [name=status]').value='unread';
+ el('#filters [name=days]').value='2';el('#filters button').click();
+ await wait(()=>location.search.includes('days=2')&&document.querySelector('[data-ready=yes]'));
+ const page=el('#inbox-page');page.value='2';page.dispatchEvent(new Event('change'));
+ await wait(()=>location.search.includes('page=2')&&document.querySelector('[data-ready=yes]'));
+ assert(document.querySelectorAll('.card').length===2,'second filtered page');
+ assert(el('#filters [name=monitor]').selectedIndex===1,'monitor retained');
+ window.confirm=()=>false;el('#delete-matches').click();`)
+			if _, e = db.Exec(`INSERT INTO notifications(owner,monitor,id,run,step,created) VALUES($1,$2,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now()-interval '5 days')`, o, id); e != nil {
+				t.Fatal(e)
+			}
+			b.Run(`window.confirm=()=>true;el('#delete-matches').click();
+ await wait(()=>document.querySelectorAll('.card').length===1&&!location.search.includes('page='));
+ assert(location.search.includes('days=2'),'filter retained');`)
+			var count int
+			if err := db.QueryRow("SELECT count(*) FROM notifications WHERE owner=$1", o).Scan(&count); err != nil || count != 3 {
+				t.Fatal(count, err)
 			}
 			b.Navigate(testOrigin + "/monitors")
 			b.Run(`const header=el('header');el('a[href="/monitors/new"]').click();await wait(()=>document.querySelector('#editor'));

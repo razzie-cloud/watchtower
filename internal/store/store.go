@@ -250,11 +250,14 @@ type Notice struct {
 	Seen, Retained   bool
 }
 
-func (s *Store) Inbox(ctx context.Context, o uuid.UUID, page int) ([]Notice, error) {
+func (s *Store) Inbox(ctx context.Context, o uuid.UUID, monitor string, status string, days int) ([]Notice, error) {
 	rows, e := s.db.QueryContext(ctx, `SELECT n.id,n.monitor,n.run,m.name,n.created,n.seen,r.id IS NOT NULL FROM notifications n
  JOIN monitors m ON (m.owner,m.id)=(n.owner,n.monitor)
  LEFT JOIN runs r ON (r.owner,r.monitor,r.id)=(n.owner,n.monitor,n.run)
- WHERE n.owner=$1 ORDER BY n.created DESC,n.id DESC LIMIT 11 OFFSET $2`, o, page*10)
+ WHERE n.owner=$1 AND ($2='' OR n.monitor=NULLIF($2,'')::uuid)
+ AND ($3='' OR n.seen=($3='read'))
+ AND ($4::int=0 OR n.created<now()-$4*interval '24 hours')
+ ORDER BY n.created DESC,n.id DESC LIMIT 1000`, o, monitor, status, days)
 	if e != nil {
 		return nil, e
 	}
@@ -271,4 +274,18 @@ func (s *Store) Inbox(ctx context.Context, o uuid.UUID, page int) ([]Notice, err
 }
 func (s *Store) Read(ctx context.Context, o, id uuid.UUID) error {
 	return s.db.QueryRowContext(ctx, "UPDATE notifications SET seen=true WHERE owner=$1 AND id=$2 RETURNING id", o, id).Scan(&id)
+}
+
+// Delete only the IDs shown in the confirmed result set, even if new notices arrived.
+func (s *Store) DeleteNotices(ctx context.Context, o uuid.UUID, ids []uuid.UUID, confirmed bool) error {
+	if !confirmed || len(ids) == 0 || len(ids) > 1000 {
+		return ErrConflict
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM notifications WHERE owner=$1 AND id IN
+ (SELECT value::uuid FROM jsonb_array_elements_text($2::jsonb))`, o, raw)
+	return err
 }

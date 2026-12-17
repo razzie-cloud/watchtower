@@ -101,3 +101,15 @@ details,#result:not(:empty) {margin-top:1rem}
 #collection-connection .row { margin-bottom: 1rem; }
 #collection-connection .row button { white-space: normal; }
 .delivery-result { margin-block: 1rem; padding-top: 1rem; border-top: 1px solid var(--pico-muted-border-color); }
+
+#filters {margin-bottom:1rem;display:grid;grid-template-columns:minmax(0,2fr) minmax(9rem,1fr) 11rem auto;gap:.65rem;align-items:end}
+#filters label,.inbox-actions label {min-width:0;margin:0}
+#filters :is(select,input,button),#inbox-page {height:40px;padding-block:.4rem;margin-bottom:0}
+.inbox-actions {margin-bottom:1rem}
+#inbox-page {width:6rem;margin-top:0}
+#delete-matches {margin-left:auto;color:var(--pico-del-color);border-color:currentColor}
+@media(max-width:700px){
+  #filters {grid-template-columns:minmax(0,1fr) auto}
+  #filters label:nth-child(-n+2) {grid-column:1/-1}
+  #delete-matches {margin-left:0}
+}

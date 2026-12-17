@@ -84,7 +84,7 @@ func TestAcceptance(t *testing.T) {
 	if r := observe(m.Steps); !r.Notify || !r.Changed {
 		t.Fatal(r)
 	}
-	if ns, e := s.Inbox(ctx, o, 0); e != nil || len(ns) != 0 {
+	if ns, e := s.Inbox(ctx, o, "", "", 0); e != nil || len(ns) != 0 {
 		t.Fatal(ns, e)
 	}
 	r := observe(nil)
@@ -100,9 +100,13 @@ func TestAcceptance(t *testing.T) {
 	if history, e := s.History(ctx, o, id, uuid.Nil, 0); e != nil || len(history) != 5 {
 		t.Fatal(history, e)
 	}
-	ns, e := s.Inbox(ctx, o, 0)
+	ns, e := s.Inbox(ctx, o, "", "", 0)
 	if e != nil || len(ns) != 1 || !ns[0].Retained {
 		t.Fatal(ns, e)
+	}
+	ids := []uuid.UUID{ns[0].ID}
+	if s.DeleteNotices(ctx, o, ids, false) != store.ErrConflict || s.DeleteNotices(ctx, other, ids, true) != nil {
+		t.Fatal("notification deletion confirmation or owner scope")
 	}
 	if s.Read(ctx, other, ns[0].ID) != sql.ErrNoRows || s.Read(ctx, o, ns[0].ID) != nil {
 		t.Fatal("read scope")
@@ -113,7 +117,7 @@ func TestAcceptance(t *testing.T) {
 	if e = s.Sweep(ctx); e != nil {
 		t.Fatal(e)
 	}
-	if ns, e = s.Inbox(ctx, o, 0); e != nil || len(ns) != 1 || ns[0].Retained || !ns[0].Seen {
+	if ns, e = s.Inbox(ctx, o, "", "", 0); e != nil || len(ns) != 1 || ns[0].Retained || !ns[0].Seen {
 		t.Fatal(ns, e)
 	}
 	if r := observe(nil); !r.HasPrevious || r.Notify {
@@ -132,7 +136,7 @@ func TestAcceptance(t *testing.T) {
 	if _, e = s.Change(ctx, o, id, "delete", m, true); e != nil {
 		t.Fatal(e)
 	}
-	if ns, e = s.Inbox(ctx, o, 0); e != nil || len(ns) != 0 {
+	if ns, e = s.Inbox(ctx, o, "", "", 0); e != nil || len(ns) != 0 {
 		t.Fatal(ns, e)
 	}
 }

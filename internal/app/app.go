@@ -128,6 +128,21 @@ func decode(r *http.Request, v any) bool {
 }
 func (a *Server) routes() {
 	a.connectionRoutes()
+	a.mux.HandleFunc("DELETE /notifications", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs     []uuid.UUID
+			Confirm bool
+		}
+		if !decode(r, &in) {
+			failure(w, r, store.ErrConflict)
+			return
+		}
+		if err := a.store.DeleteNotices(r.Context(), user(r).ID, in.IDs, in.Confirm); err != nil {
+			failure(w, r, err)
+			return
+		}
+		reply(w, 200, struct{}{})
+	})
 	a.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/monitors", 303) })
 	for _, path := range []string{"/monitors", "/monitors/new", "/monitors/{id}", "/monitors/{id}/runs", "/monitors/{id}/runs/{run}", "/notifications"} {
 		a.mux.HandleFunc("GET "+path, a.page)
@@ -237,15 +252,18 @@ func (a *Server) change(w http.ResponseWriter, r *http.Request, op string) {
 
 type view struct {
 	web.Language
-	Title, Home, Account, Screen, State string
-	User                                identity
-	Monitors                            []store.Monitor
-	Monitor                             store.Monitor
-	Notices                             []store.Notice
-	Runs                                []store.Run
-	Next, Back                          int
-	Connection                          *store.Connection
-	CollectionsOrigin                   string
+	Title, Home, Account, Screen, State    string
+	User                                   identity
+	Monitors                               []store.Monitor
+	Monitor                                store.Monitor
+	Notices                                []store.Notice
+	FilterMonitor, Status, Days, NoticeIDs string
+	Page, Total                            int
+	Pages                                  []int
+	Runs                                   []store.Run
+	Next, Back                             int
+	Connection                             *store.Connection
+	CollectionsOrigin                      string
 }
 
 func (a *Server) page(w http.ResponseWriter, r *http.Request) {
@@ -277,10 +295,51 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) {
 	case "/notifications":
 		v.Screen = "inbox"
 		v.Title = v.T("Inbox")
-		v.Notices, e = a.store.Inbox(ctx, o, page-1)
-		if len(v.Notices) > 10 {
-			v.Notices = v.Notices[:10]
-			v.Next = page + 1
+		q := r.URL.Query()
+		v.FilterMonitor, v.Status, v.Days = q.Get("monitor"), q.Get("status"), q.Get("days")
+		days := 0
+		if v.Days != "" {
+			days, e = strconv.Atoi(v.Days)
+		}
+		if e != nil || days < 0 || days > 30 || (v.Status != "" && v.Status != "read" && v.Status != "unread") {
+			failure(w, r, sql.ErrNoRows)
+			return
+		}
+		v.Monitors, e = a.store.List(ctx, o)
+		if e != nil {
+			break
+		}
+		found := v.FilterMonitor == ""
+		for _, m := range v.Monitors {
+			if m.ID.String() == v.FilterMonitor {
+				found = true
+			}
+		}
+		if !found {
+			failure(w, r, sql.ErrNoRows)
+			return
+		}
+		// Retention bounds the full selection to 1,000 notifications per owner.
+		notices, err := a.store.Inbox(ctx, o, v.FilterMonitor, v.Status, days)
+		if err != nil {
+			failure(w, r, err)
+			return
+		}
+		ids := make([]string, len(notices))
+		for i, n := range notices {
+			ids[i] = n.ID.String()
+		}
+		v.NoticeIDs = strings.Join(ids, ",")
+		v.Total = len(notices)
+		for i := 0; i < v.Total; i += 10 {
+			v.Pages = append(v.Pages, len(v.Pages)+1)
+		}
+		v.Page = min(page, max(1, len(v.Pages)))
+		start := (v.Page - 1) * 10
+		v.Notices = notices[start:min(start+10, v.Total)]
+		v.Back = v.Page - 1
+		if v.Page < len(v.Pages) {
+			v.Next = v.Page + 1
 		}
 	case "/monitors/new":
 		v.Screen = "editor"

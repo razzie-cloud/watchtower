@@ -114,6 +114,18 @@
 </article>
 {{else}}<article>{{.T "No runs yet."}}</article>{{end}}
 {{else}}
+<form id="filters" action="/notifications" method="get">
+<label>{{.T "Monitor"}}<select name="monitor"><option value="">{{.T "All monitors"}}</option>
+{{range .Monitors}}<option value="{{.ID}}" {{if eq $.FilterMonitor .ID.String}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+<label>{{.T "Status"}}<select name="status"><option value="">{{.T "Any status"}}</option><option value="unread" {{if eq .Status "unread"}}selected{{end}}>{{.T "Unread"}}</option><option value="read" {{if eq .Status "read"}}selected{{end}}>{{.T "Read"}}</option></select></label>
+<label>{{.T "Older than (days)"}}<input type="number" min="0" max="30" name="days" value="{{.Days}}" placeholder="0"></label>
+<button type="submit">{{.T "Filter"}}</button>
+</form>
+{{if .Total}}
+<div class="row inbox-actions"><strong>{{.T "Matches"}} · {{.Total}}</strong>
+{{if gt (len .Pages) 1}}<label class="row">{{.T "Page"}}<select id="inbox-page">{{range .Pages}}<option {{if eq . $.Page}}selected{{end}}>{{.}}</option>{{end}}</select> / {{len .Pages}}</label>{{end}}
+<button class="secondary outline" id="delete-matches" data-ids="{{.NoticeIDs}}">{{.T "Delete all matches"}}</button></div>
+{{end}}
 {{range .Notices}}
 <article class="row card" data-id="{{.ID}}">
 <div><h2>{{if .Retained}}<a href="/monitors/{{.Monitor}}/runs/{{.Run}}">{{.Name}}</a>{{else}}<a href="/monitors/{{.Monitor}}">{{.Name}}</a>{{end}}</h2>
@@ -121,7 +133,7 @@
 <small>{{.Created.UTC.Format "2006-01-02 15:04:05 UTC"}}</small></div>
 {{if not .Seen}}<button data-action="read">{{$.T "Mark as read"}}</button>{{end}}
 </article>
-{{else}}<article>{{.T "No notifications yet."}}</article>{{end}}
+{{else}}<article>{{if or .FilterMonitor .Status .Days}}{{.T "No matching notifications."}}{{else}}{{.T "No notifications yet."}}{{end}}</article>{{end}}
 {{end}}
-<div class="row">{{if .Back}}<a href="?page={{.Back}}">{{.T "Newer"}}</a>{{end}}{{if .Next}}<a href="?page={{.Next}}">{{.T "Older"}}</a>{{end}}</div>
+<div class="row">{{if .Back}}<a href="?page={{.Back}}{{if eq .Screen "inbox"}}&amp;monitor={{.FilterMonitor}}&amp;status={{.Status}}&amp;days={{.Days}}{{end}}">{{.T "Newer"}}</a>{{end}}{{if .Next}}<a href="?page={{.Next}}{{if eq .Screen "inbox"}}&amp;monitor={{.FilterMonitor}}&amp;status={{.Status}}&amp;days={{.Days}}{{end}}">{{.T "Older"}}</a>{{end}}</div>
 </div></main>{{end}}

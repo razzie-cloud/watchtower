@@ -93,6 +93,29 @@ function init() {
     app.dataset.dirty = "";
     htmx.ajax("GET",url,{target:app,swap:"outerHTML"});
   }
+  const filters = app.querySelector("#filters");
+  const remove = app.querySelector("#delete-matches");
+  if (remove) {
+    const page = app.querySelector("#inbox-page");
+    filters.oninput = () => {
+      remove.disabled = true;
+      if (page) page.disabled = true;
+    };
+    if (page) page.onchange = () => {
+      const url = new URL(location.href);
+      url.searchParams.set("page", page.value);
+      navigate(url.href);
+    };
+    remove.onclick = () => {
+      const IDs = remove.dataset.ids.split(",");
+      if (!confirm(t("Permanently delete all matching notifications across all pages?").concat("\n", t("Matches"), " · ", IDs.length))) return;
+      send("/notifications","DELETE",{IDs,Confirm:true},() => {
+        const url = new URL(location.href);
+        url.searchParams.delete("page");
+        navigate(url.href);
+      });
+    };
+  }
   const confirms = {
     delete:t("Delete this monitor, history and inbox items?"),
     "clear-history":t("Clear history and discard pending delivery retries? The baseline is kept."),
