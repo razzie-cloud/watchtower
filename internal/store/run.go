@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/url"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +15,10 @@ import (
 
 // Drafts use the same leases as observations, without writing a run.
 func (s *Store) Observe(ctx context.Context, o, id, request uuid.UUID, revision int64, draft pipeline.Definition) (Run, error) {
+	return s.observe(ctx, o, id, request, revision, draft, nil, nil)
+}
+
+func (s *Store) observe(ctx context.Context, o, id, request uuid.UUID, revision int64, draft pipeline.Definition, claim *scheduleClaim, eligible Eligibility) (Run, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var r Run
@@ -39,11 +41,7 @@ func (s *Store) Observe(ctx context.Context, o, id, request uuid.UUID, revision 
 			if !errors.Is(err, sql.ErrNoRows) {
 				return prior, err
 			}
-			var running bool
-			if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runs WHERE owner=$1 AND monitor=$2 AND status='running')", o, id).Scan(&running); e != nil {
-				return r, e
-			}
-			if running || m.Paused {
+			if m.Paused {
 				return r, ErrConflict
 			}
 		}
@@ -70,45 +68,52 @@ func (s *Store) Observe(ctx context.Context, o, id, request uuid.UUID, revision 
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	default:
-		return r, ErrRate
+		return r, RateError{At: time.Now().Add(time.Second), After: time.Second}
 	}
 	lease := uuid.New()
-	u, _ := url.Parse(m.Steps[0].URL)
-	for _, limit := range []struct {
-		scope   string
-		seconds int
-	}{{"owner/" + o.String(), 35}, {"host/" + strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")), 1}} {
-		res, e := tx.ExecContext(ctx, `INSERT INTO fetch_limits VALUES($1,$2,clock_timestamp()+$3*interval '1 second')
- ON CONFLICT(scope) DO UPDATE SET lease=excluded.lease,expires=excluded.expires WHERE fetch_limits.expires<=clock_timestamp()`, limit.scope, lease, limit.seconds)
-		if e != nil {
+	host, e := pipeline.Host(m.Steps[0].URL)
+	if e != nil {
+		return r, e
+	}
+	if e = reserveSource(ctx, tx, o, host, lease); e != nil {
+		return r, e
+	}
+	r.Origin = "manual"
+	if claim != nil {
+		if e = consumeSchedule(ctx, tx, claim); e != nil {
 			return r, e
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return r, ErrRate
-		}
+		r.Origin = "scheduled"
 	}
+
 	if draft == nil {
 		r.ID = request
 		r.Version = m.Version
-		e = tx.QueryRowContext(ctx, `INSERT INTO runs(owner,monitor,id,version,generation,status) VALUES($1,$2,$3,$4,$5,'running') ON CONFLICT DO NOTHING RETURNING started`, o, id, request, m.Version, m.Generation).Scan(&r.Started)
+		e = tx.QueryRowContext(ctx, `INSERT INTO runs(owner,monitor,id,version,generation,status,origin,started) VALUES($1,$2,$3,$4,$5,'running',$6,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING started`, o, id, request, m.Version, m.Generation, r.Origin).Scan(&r.Started)
 		if errors.Is(e, sql.ErrNoRows) {
 			return r, ErrConflict
 		}
 		if e != nil {
 			return r, e
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE runs SET connection_revision=c.revision,connection_grant=c.grant_id FROM collection_connections c WHERE runs.owner=$1 AND runs.monitor=$2 AND runs.id=$3 AND (c.owner,c.monitor)=(runs.owner,runs.monitor) AND c.state='active'`, o, id, request); e != nil {
-			return r, e
+		if claim == nil {
+			if _, e = tx.ExecContext(ctx, `UPDATE runs SET connection_revision=c.revision,connection_grant=c.grant_id FROM collection_connections c WHERE runs.owner=$1 AND runs.monitor=$2 AND runs.id=$3 AND (c.owner,c.monitor)=(runs.owner,runs.monitor) AND c.state='active'`, o, id, request); e != nil {
+				return r, e
+			}
 		}
 	}
 	if e = tx.Commit(); e != nil {
 		return r, e
 	}
-	defer func() {
-		cleanup, done := context.WithTimeout(context.Background(), 2*time.Second)
-		defer done()
-		_, _ = s.db.ExecContext(cleanup, "UPDATE fetch_limits SET expires=clock_timestamp()+interval '1 second' WHERE scope=$1 AND lease=$2", "owner/"+o.String(), lease)
-	}()
+	defer s.releaseSource(o, lease)
+	s.stats.starts.Add(1)
+	if claim != nil {
+		s.stats.scheduled.Add(1)
+		lag := max(r.Started.Sub(*m.NextDue), 0)
+		s.stats.lagMillis.Add(lag.Milliseconds())
+		s.stats.missed.Add(int64(lag / (time.Duration(m.Frequency) * time.Minute)))
+	}
+
 	r.Result = m.Steps.Run(ctx, s.transport, previous, m.Previews)
 	r.Status = "success"
 	if r.Failure != "" {
@@ -116,6 +121,22 @@ func (s *Store) Observe(ctx context.Context, o, id, request uuid.UUID, revision 
 	}
 	if draft != nil {
 		return r, nil
+	}
+	if claim != nil {
+		ok, err := eligible(ctx, o)
+		if !ok || err != nil || ctx.Err() != nil {
+			r.Result = pipeline.Result{}
+			r.Status = "cancelled"
+			if !errors.Is(ctx.Err(), context.Canceled) {
+				r.scheduleState = "gateway"
+			}
+			if !ok && err == nil && ctx.Err() == nil {
+				r.scheduleState = "suspended"
+				s.stats.denied.Add(1)
+			}
+		} else {
+			return r, s.finish(ctx, o, m, r, lease)
+		}
 	}
 	finish, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer done()
@@ -148,9 +169,16 @@ func (s *Store) finish(ctx context.Context, o uuid.UUID, m Monitor, r Run, lease
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrConflict
 	}
-	if r.Status == "success" {
-		if e = enqueueDelivery(ctx, tx, o, m, r); e != nil {
+	if r.Origin == "scheduled" && (r.Status != "cancelled" || r.scheduleState != "") {
+		if e = completeSchedule(ctx, tx, o, m, r); e != nil {
 			return e
+		}
+	}
+	if r.Status == "success" {
+		if r.Origin == "manual" {
+			if e = enqueueDelivery(ctx, tx, o, m, r); e != nil {
+				return e
+			}
 		}
 		_, e = tx.ExecContext(ctx, `INSERT INTO baselines(owner,monitor,version,value,source) VALUES($1,$2,$3,$4,$5)
  ON CONFLICT(owner,monitor) DO UPDATE SET version=excluded.version,value=excluded.value,observed=now(),source=excluded.source`, o, m.ID, m.Version, r.Output, r.ID)
@@ -176,7 +204,7 @@ func (s *Store) finish(ctx context.Context, o uuid.UUID, m Monitor, r Run, lease
     ) DELETE FROM runs r USING sizes s WHERE r.owner=$1 AND r.monitor=s.monitor AND r.id=s.id AND s.bytes>33554432`, o); e != nil {
 		return e
 	}
-	if r.Notify {
+	if r.Status == "success" && r.Notify {
 		if _, e = tx.ExecContext(ctx, `DELETE FROM notifications WHERE owner=$1 AND id IN (
        SELECT id FROM notifications WHERE owner=$1 ORDER BY created DESC,id DESC OFFSET 1000)`, o); e != nil {
 			return e
@@ -189,6 +217,8 @@ func (s *Store) finish(ctx context.Context, o uuid.UUID, m Monitor, r Run, lease
 // observations without touching their baselines or issuing another fetch.
 func (s *Store) Sweep(ctx context.Context) error {
 	for _, stmt := range []string{
+		`DELETE FROM source_starts WHERE ctid IN (SELECT ctid FROM source_starts WHERE started<=now()-interval '1 hour' ORDER BY started LIMIT 4000 FOR UPDATE SKIP LOCKED)`,
+		`DELETE FROM source_leases WHERE ctid IN (SELECT ctid FROM source_leases WHERE expires<=now() LIMIT 100 FOR UPDATE SKIP LOCKED)`,
 		`DELETE FROM collection_pairings WHERE state IN (SELECT state FROM collection_pairings WHERE expires_at<=clock_timestamp() LIMIT 100 FOR UPDATE SKIP LOCKED)`,
 		`UPDATE runs SET status='failed',finished=now() WHERE ctid IN (SELECT ctid FROM runs WHERE status='running' AND started<now()-interval '40 seconds' LIMIT 100 FOR UPDATE SKIP LOCKED)`,
 		`DELETE FROM fetch_limits WHERE ctid IN (SELECT ctid FROM fetch_limits WHERE expires<now() LIMIT 100 FOR UPDATE SKIP LOCKED)`,
@@ -215,6 +245,13 @@ func (s *Store) Maintain(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			starts, scheduled := s.stats.starts.Swap(0), s.stats.scheduled.Swap(0)
+			denied, delayed := s.stats.denied.Swap(0), s.stats.delayed.Swap(0)
+			lag, missed := s.stats.lagMillis.Swap(0), s.stats.missed.Swap(0)
+			if starts+scheduled+denied+delayed+lag+missed > 0 {
+				slog.Info("Source check totals", "event", "source.check_totals", "starts", starts, "scheduled_starts", scheduled,
+					"denials", denied, "quota_delays", delayed, "due_lag_milliseconds_total", lag, "missed_intervals", missed)
+			}
 		}
 	}
 }

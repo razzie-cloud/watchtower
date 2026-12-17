@@ -1,6 +1,6 @@
 # Watchtower
 
-Watchtower checks public JSON feeds on demand. Open **Monitors → Create monitor**,
+Watchtower checks public JSON feeds on demand and can run saved schedules when enabled. Open **Monitors → Create monitor**,
 enter a name and a public HTTPS URL, then use **Test draft**. Start with an empty
 path for a small response. Pick an object key or zero-based array index from
 the result and test again. For larger responses, enter the path directly.
@@ -32,15 +32,19 @@ variables or their corresponding lowercase, hyphenated flags.
 | POSTGRES_URI, POSTGRES_PASSWORD_FILE | Direct PostgreSQL URL and optional password file |
 | POSTGRES_URI_FROM, BROKER_TOKEN_FILE, BROKER_CA_FILE | Scoped broker discovery when no direct URI is set |
 | LOG_LEVEL | DEBUG, INFO, WARN or ERROR |
+| SCHEDULING_ENABLED | Enable the schedule worker and frequency editor, defaults to false |
+| ELIGIBILITY_ORIGIN | Fixed private HTTP Gateway eligibility origin, required when scheduling is enabled |
+| ELIGIBILITY_TOKEN_FILE | Shared Gateway eligibility token file, required when scheduling is enabled |
 
 Goose runs migrations under a PostgreSQL session lock. Back up the entire
 database as private data. Probes use a private host on the service port.
-Readiness checks PostgreSQL and Gateway signing keys. No user source is polled.
+Readiness checks PostgreSQL and Gateway signing keys. New monitors default to Manual.
 
 ## Processing contract
 
-Only a verified signed request can initiate a fetch. Mutations require the
-exact browser Origin and JSON bodies. GET /monitors and GET /notifications
+Manual checks require a verified signed request. Scheduled checks require
+private Gateway eligibility before fetching and before saving the result.
+Mutations require the exact browser Origin and JSON bodies. GET /monitors and GET /notifications
 support HTMX fragments. POST /monitors/test previews a new draft.
 POST /monitors creates a monitor. PATCH and DELETE /monitors/{id} require
 the current revision. Under that path, POST /test tests draft steps and
@@ -76,9 +80,10 @@ allowed. Use literal public URLs only. Query-name checks cannot recognize
 arbitrary secrets embedded in paths or values. Configure separate network
 egress controls before production use.
 
-Each replica has two execution slots. A PostgreSQL lease serializes each
-owner across replicas. A shared limiter permits one start per hostname per
-second. The owner has a one-second cooldown. The observation deadline is
+Each replica has two execution slots with at most one scheduled check. A
+PostgreSQL lease serializes each owner across replicas. Rolling source limits
+apply to manual runs, draft tests and scheduled checks across replicas. The
+owner has a one-second cooldown. The observation deadline is
 30 seconds. Monitor locks protect claim and completion, with no transaction
 held over the fetch. Generation, version and lease checks guard atomic
 completion. The bounded step list lives in the run's JSONB result. Inbox
@@ -102,10 +107,6 @@ Tests create isolated schemas and use injected responses and loopback fixtures.
 Set WATCHTOWER_SCREENSHOTS to an existing directory to capture browser views.
 Build Dockerfile and Dockerfile.dev for runtime and Air respectively.
 
-Scheduling, asynchronous manual jobs, source credentials, webhooks and additional
-formats remain outside this synchronous release. See the parent release
-handoff for the Gateway review and deployment prerequisites.
-
 ## Collections connection
 
 A saved monitor can append one selected value per eligible **Run now** to an
@@ -113,7 +114,8 @@ existing collection owned by the same signed UUID. Choose every success, changed
 (requires Compare) or matched (requires a condition), then approve stable target
 field mappings in Collections. Inbox policy remains independent. Draft tests,
 failed/cancelled/superseded observations and replayed request IDs never create a
-new event. There are no schedules, backfills, bulk expansion or autonomous retries.
+new event. Connected monitors use Manual frequency. Disconnect before
+scheduling, or choose Manual before pairing.
 
 Set both `COLLECTIONS_ORIGIN`/`--collections-origin` (the public browser origin)
 and `COLLECTIONS_INGEST_ORIGIN`/`--collections-ingest-origin` (the operator-fixed
@@ -160,7 +162,7 @@ blocks local claims, then requests private revocation. Outage leaves revocation
 pending with a Collections management link. A later generic 401 cannot prove
 revocation: check Collections and explicitly confirm local removal. A connected
 monitor cannot be deleted before completed disconnect or that explicit removal.
-Logout preserves connections; no network work starts without a signed request.
+Logout preserves connections. Collection delivery and retry require a signed request.
 A disabled account cannot start a signed manual run/retry, but its bearer channel
 cannot independently check Gateway status. Use Collections revocation when immediate
 receiver-side disablement is needed.
@@ -177,4 +179,4 @@ consistency across replicas. Disable sending before the receiver. Revoke and
 reconnect after compromise. After restore keep ingestion off, invalidate restored
 Collections grants/codes, discard stale Watchtower pairings, secrets and queued
 payloads, and reconnect before resuming. Do not drop user records for rollback.
-See `docs/verification.md` and the parent `docs/plans/watchtower-collections.md`.
+See the parent `docs/plans/watchtower-collections.md`.

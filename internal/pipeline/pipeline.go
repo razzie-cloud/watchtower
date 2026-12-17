@@ -49,6 +49,7 @@ type Result struct {
 	HasPrevious, Changed, Matched, Notify bool
 	Steps                                 []Detail
 	Failure                               string
+	RetryAt                               time.Time `json:"-"`
 }
 type state struct {
 	Result
@@ -227,6 +228,10 @@ func (d Definition) Run(ctx context.Context, t http.RoundTripper, previous strin
 			e = ErrFetch
 		}
 		if e != nil {
+			var retry retryError
+			if errors.As(e, &retry) {
+				x.RetryAt = retry.Time
+			}
 			info.Failure = e.Error()
 			x.Failure = info.Failure
 			x.Output = ""

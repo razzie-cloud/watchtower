@@ -28,6 +28,17 @@
 <form method="post" id="editor" hx-boost="false" novalidate>
 <article>
 <label>{{.T "Monitor name"}}<input name="name" maxlength="100" value="{{.Monitor.Name}}" autocomplete="off"></label>
+{{if or .Scheduling .Monitor.Frequency}}
+<label>{{.T "Frequency"}}<select name="frequency" aria-describedby="schedule-budget">
+<option value="0" {{if eq .Monitor.Frequency 0}}selected{{end}}>{{.T "Manual"}}</option>
+<option value="60" {{if eq .Monitor.Frequency 60}}selected{{else if not .Scheduling}}disabled{{end}}>{{.T "Every hour"}}</option>
+<option value="180" {{if eq .Monitor.Frequency 180}}selected{{else if not .Scheduling}}disabled{{end}}>{{.T "Every 3 hours"}}</option>
+<option value="360" {{if eq .Monitor.Frequency 360}}selected{{else if not .Scheduling}}disabled{{end}}>{{.T "Every 6 hours"}}</option>
+<option value="720" {{if eq .Monitor.Frequency 720}}selected{{else if not .Scheduling}}disabled{{end}}>{{.T "Every 12 hours"}}</option>
+<option value="1440" {{if eq .Monitor.Frequency 1440}}selected{{else if not .Scheduling}}disabled{{end}}>{{.T "Every 24 hours"}}</option>
+</select></label>
+<p id="schedule-budget" data-other-cost="{{.ScheduleCost}}" aria-live="polite">{{.T "Scheduled checks per hour · {used} of 48"}}</p>
+{{end}}
 <h2>{{.T "Fetch JSON"}}</h2>
 <label>{{.T "Public HTTPS URL"}}<input name="url" type="url" autocomplete="off" spellcheck="false"></label>
 <label>{{.T "Accept header"}}<select name="accept"><option value="application/json">{{.T "application/json"}}</option><option value="application/vnd.github+json">{{.T "application/vnd.github+json"}}</option></select></label>
@@ -76,7 +87,7 @@
 {{if eq .Connection.State "revoking"}}<button class="secondary outline" data-connection-action="forget">{{.T "I revoked it in Collections. Remove locally."}}</button>{{end}}
 </div>
 {{end}}
-{{if or (not .Connection) (eq .Connection.State "suspended") (eq .Connection.State "blocked")}}
+{{if .Monitor.Frequency}}<p>{{.T "Choose Manual before pairing with Collections."}}</p>{{else if or (not .Connection) (eq .Connection.State "suspended") (eq .Connection.State "blocked")}}
 {{if .CollectionsOrigin}}
 <label>{{.T "Delivery trigger"}}<select id="delivery-trigger"><option value="every">{{.T "Every successful run"}}</option><option value="changed">{{.T "When the value changes"}}</option><option value="matched">{{.T "When the condition matches"}}</option></select></label>
 <button data-connect>{{if .Connection}}{{.T "Review connection"}}{{else}}{{.T "Connect to Collections"}}{{end}}</button>
@@ -92,7 +103,15 @@
 <div id="result" aria-live="polite"></div></article>
 {{if .Monitor.Revision}}
 <article><h2>{{.T "Saved monitor"}}</h2>
-<div class="row">{{if .Monitor.Paused}}<button data-action="resume">{{.T "Resume"}}</button>{{else}}<button data-action="runs">{{.T "Run now"}}</button><button class="secondary outline" data-action="pause">{{.T "Pause"}}</button>{{end}}</div>
+{{if .Monitor.Frequency}}
+{{if not .Scheduling}}<p>{{.T "Scheduling is disabled by the operator."}}</p>
+{{else if eq .Monitor.ScheduleState "suspended"}}<p>{{.T "Schedule suspended. Resume to check access again."}}</p>
+{{else if not .Monitor.Paused}}
+{{if .NextCheck}}<p>{{.T "Next check"}} · <time data-local-time datetime="{{.NextCheck.UTC.Format "2006-01-02T15:04:05Z"}}">{{.NextCheck.UTC.Format "2006-01-02 15:04 UTC"}}</time></p>{{end}}
+{{if eq .Monitor.ScheduleState "quota"}}<p>{{.T "Delayed by a check limit."}}</p>{{else if eq .Monitor.ScheduleState "busy"}}<p>{{.T "Waiting for the previous check to finish."}}</p>{{else if eq .Monitor.ScheduleState "gateway"}}<p>{{.T "Delayed while Gateway access is unavailable."}}</p>{{else if eq .Monitor.ScheduleState "failure"}}<p>{{.T "Delayed after a failed check."}}</p>{{end}}
+{{end}}
+{{end}}
+<div class="row">{{if .Monitor.Paused}}<button data-action="resume">{{.T "Resume"}}</button>{{else}}<button data-action="runs">{{.T "Run now"}}</button>{{if and .Scheduling (eq .Monitor.ScheduleState "suspended")}}<button class="secondary outline" data-action="resume">{{.T "Resume schedule"}}</button>{{end}}<button class="secondary outline" data-action="pause">{{.T "Pause"}}</button>{{end}}</div>
 <hr><div class="row"><button class="secondary outline" data-action="clear-history">{{.T "Clear history"}}</button>
 <button class="secondary outline" data-action="reset-baseline">{{.T "Reset baseline"}}</button></div>
 <hr><button type="button" class="secondary outline" data-action="delete">{{.T "Delete monitor"}}</button>
@@ -103,7 +122,7 @@
 <h2>{{.T "History"}}</h2>
 {{range .Runs}}
 <article>
-<div class="row run-heading"><strong>{{$.T .Status}}</strong><small>{{.Started.UTC.Format "2006-01-02 15:04:05 UTC"}} · {{$.T "Version"}} {{.Version}}</small></div>
+<div class="row run-heading"><strong>{{$.T .Status}}</strong><small>{{if eq .Origin "scheduled"}}{{$.T "Scheduled"}}{{else}}{{$.T "Manual"}}{{end}} · <time data-local-time datetime="{{.Started.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Started.UTC.Format "2006-01-02 15:04:05 UTC"}}</time> · {{$.T "Version"}} {{.Version}}</small></div>
 {{if .Failure}}<p>{{$.T .Failure}}</p>{{end}}
 {{if .Output}}<p>{{$.T .Type}} {{if .Notify}} · {{$.T "Notification sent"}}{{else if .Changed}} · {{$.T "Changed"}}{{end}}</p>
 <pre>{{.Output}}</pre><button class="secondary outline" data-download>{{$.T "Download JSON"}}</button>{{end}}

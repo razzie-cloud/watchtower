@@ -55,11 +55,15 @@ function download(text) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+function formatTime(value) {
+  return new Intl.DateTimeFormat(document.documentElement.lang, {dateStyle:"medium",timeStyle:"short"}).format(new Date(value));
+}
 function init() {
   const app = root();
   if (!app || app.dataset.ready) return;
   remember();
   document.title=app.querySelector("h1").textContent+" · Watchtower · Razzie Cloud";
+  app.querySelectorAll("time[data-local-time]").forEach(node => node.textContent = formatTime(node.dateTime));
   const m = JSON.parse(app.dataset.state);
   const base = "/monitors" + (m.Revision ? "/" + m.ID : "");
   const form = app.querySelector("#editor");
@@ -81,7 +85,8 @@ function init() {
       const result = await response.json();
       if (!app.isConnected) return;
       if (!response.ok) {
-        error(result.error || t("Request failed. Try again."));
+        const message = result.error || t("Request failed. Try again.");
+        error(result.retryAt ? message + " " + t("Next available time · {time}").replace("{time}",formatTime(result.retryAt)) : message);
         if (result.run) inspect(result.run);
         return;
       }
@@ -207,7 +212,15 @@ function init() {
     function threshold(){return ["above","below","equals"].includes(field("rule").value);}
     field("project").checked=!!step("project");
     field("property").value=step("project")?.Path?.[0]?.Key || "";
+    const frequency = field("frequency");
+    const budget = app.querySelector("#schedule-budget");
     function update(){
+      if (frequency) {
+        const minutes = Number(frequency.value);
+        const total = Number(budget.dataset.otherCost) + (minutes ? 1440/minutes : 0);
+        const checks = new Intl.NumberFormat(document.documentElement.lang,{maximumFractionDigits:2}).format(total/24);
+        budget.textContent = t("Scheduled checks per hour · {used} of 48").replace("{used}",checks);
+      }
       app.querySelector("#property").hidden=!field("project").checked;
       app.querySelector("#threshold").hidden=!threshold();
       app.querySelector("#first").hidden=threshold();
@@ -216,12 +229,12 @@ function init() {
     form.oninput=()=>{edit();update();};
     function draft(){
       const Path=Array.from(path.querySelectorAll("input"),i=>i.type==="number"?{Index:i.valueAsNumber}:{Key:i.value});
-      const Steps=[make("fetch",{URL:field("url").value,Accept:field("accept").value}),make("parse"),make("select",{Path})];
+      const Steps=[make("fetch",{URL:field("url").value,Accept:field("accept").value}),make("parse"),make("select",{Path:Path.length || Array.isArray(step("select")?.Path) ? Path : null})];
       if(field("project").checked) Steps.push(make("project",{Path:[{Key:field("property").value}]}));
       const Rule=field("rule").value;
       if(Rule!=="extract")Steps.push(make("compare"));
       if(Rule==="changed"||threshold())Steps.push(make("condition",{Rule,Value:threshold()?field("value").value:""}),make("notify"));
-      return {Name:field("name").value,Days:field("days").valueAsNumber,Previews:field("previews").checked,Revision:m.Revision,Steps};
+      return {Name:field("name").value,Days:field("days").valueAsNumber,Previews:field("previews").checked,Revision:m.Revision,Frequency:frequency ? Number(frequency.value) : undefined,Steps};
     }
     form.onsubmit=e=>{
       e.preventDefault();

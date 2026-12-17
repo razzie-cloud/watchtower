@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,18 +27,21 @@ type Store struct {
 	db        *sql.DB
 	slots     chan struct{}
 	transport http.RoundTripper
+	stats     struct{ starts, scheduled, denied, delayed, missed, lagMillis atomic.Int64 }
 }
 
 func New(db *sql.DB) *Store { return WithTransport(db, pipeline.Transport()) }
 func WithTransport(db *sql.DB, t http.RoundTripper) *Store {
-	return &Store{db, make(chan struct{}, 2), t}
+	return &Store{db: db, slots: make(chan struct{}, 2), transport: t}
 }
 
 type Monitor struct {
 	ID                            uuid.UUID
 	Revision, Version, Generation int64
 	Name, Last                    string
-	Days                          int
+	Days, Frequency               int
+	NextDue, RetryAt              *time.Time
+	ScheduleState                 string
 	Previews, Paused              bool
 	Steps                         pipeline.Definition
 }
@@ -45,6 +49,9 @@ type Monitor struct {
 func (m Monitor) validate() error {
 	if strings.TrimSpace(m.Name) == "" || len([]rune(m.Name)) > 100 || strings.ContainsRune(m.Name, 0) || m.Days < 1 || m.Days > 30 {
 		return ErrInvalid
+	}
+	if !validFrequency(m.Frequency) {
+		return ErrFrequency
 	}
 	return m.Steps.Validate()
 }
@@ -54,13 +61,13 @@ type queryer interface {
 }
 
 func load(ctx context.Context, q queryer, o, id uuid.UUID, lock bool) (m Monitor, e error) {
-	stmt := `SELECT id,revision,m.version,generation,name,days,previews,paused,d.steps FROM monitors m
+	stmt := `SELECT id,revision,m.version,generation,name,days,previews,paused,d.steps,m.frequency,m.next_due,m.retry_at,m.schedule_state FROM monitors m
  JOIN definitions d ON (d.owner,d.monitor,d.version)=(m.owner,m.id,m.version) WHERE m.owner=$1 AND id=$2`
 	if lock {
 		stmt += " FOR UPDATE OF m"
 	}
 	var raw []byte
-	e = q.QueryRowContext(ctx, stmt, o, id).Scan(&m.ID, &m.Revision, &m.Version, &m.Generation, &m.Name, &m.Days, &m.Previews, &m.Paused, &raw)
+	e = q.QueryRowContext(ctx, stmt, o, id).Scan(&m.ID, &m.Revision, &m.Version, &m.Generation, &m.Name, &m.Days, &m.Previews, &m.Paused, &raw, &m.Frequency, &m.NextDue, &m.RetryAt, &m.ScheduleState)
 	if e == nil {
 		e = json.Unmarshal(raw, &m.Steps)
 	}
@@ -89,19 +96,33 @@ func (s *Store) List(ctx context.Context, o uuid.UUID) ([]Monitor, error) {
 }
 
 func (s *Store) Change(ctx context.Context, o, id uuid.UUID, op string, in Monitor, confirmed bool) (uuid.UUID, error) {
+	return s.ChangeSchedule(ctx, o, id, op, in, confirmed, false)
+}
+
+func (s *Store) ChangeSchedule(ctx context.Context, o, id uuid.UUID, op string, in Monitor, confirmed, resumeEligible bool) (uuid.UUID, error) {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return id, e
 	}
 	defer tx.Rollback()
+	var host string
 	if op == "create" || op == "save" {
 		if e = in.validate(); e != nil {
+			return id, e
+		}
+		if in.Frequency > 0 {
+			host, e = pipeline.Host(in.Steps[0].URL)
+			if e != nil {
+				return id, e
+			}
+		}
+		if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", o.String()); e != nil {
 			return id, e
 		}
 	}
 	if op == "create" {
 		id = uuid.New()
-		if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", o.String()); e != nil {
+		if e = checkBudget(ctx, tx, o, id, in.Frequency, host); e != nil {
 			return id, e
 		}
 		var n int
@@ -111,7 +132,7 @@ func (s *Store) Change(ctx context.Context, o, id uuid.UUID, op string, in Monit
 		if n >= 20 {
 			return id, ErrLimit
 		}
-		_, e = tx.ExecContext(ctx, "INSERT INTO monitors(owner,id,name,days,previews) VALUES($1,$2,$3,$4,$5)", o, id, in.Name, in.Days, in.Previews)
+		_, e = tx.ExecContext(ctx, "INSERT INTO monitors(owner,id,name,days,previews,frequency,schedule_host,next_due) VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),CASE WHEN $6>0 THEN clock_timestamp()+($6*60+floor(random()*31))*interval '1 second' END)", o, id, in.Name, in.Days, in.Previews, in.Frequency, host)
 		if e != nil {
 			return id, e
 		}
@@ -125,6 +146,20 @@ func (s *Store) Change(ctx context.Context, o, id uuid.UUID, op string, in Monit
 		}
 		if (op == "delete" || op == "clear-history" || op == "reset-baseline") && !confirmed {
 			return id, ErrConflict
+		}
+		frequencyChanged := op == "save" && in.Frequency != m.Frequency
+		if op == "save" {
+			if e = checkBudget(ctx, tx, o, id, in.Frequency, host); e != nil {
+				return id, e
+			}
+		}
+		if op == "resume" && m.Frequency > 0 && m.ScheduleState == "suspended" && !resumeEligible {
+			return id, ErrScheduleResume
+		}
+		if frequencyChanged {
+			if _, e = tx.ExecContext(ctx, "UPDATE runs SET status='cancelled',finished=now() WHERE owner=$1 AND monitor=$2 AND status='running' AND origin='scheduled'", o, id); e != nil {
+				return id, e
+			}
 		}
 		changed := op == "save" && !reflect.DeepEqual(in.Steps, m.Steps)
 		if changed || op == "save" && in.Name != m.Name {
@@ -164,14 +199,23 @@ func (s *Store) Change(ctx context.Context, o, id uuid.UUID, op string, in Monit
 			}
 		case "reset-baseline":
 		case "save":
-			m.Name, m.Days, m.Previews = in.Name, in.Days, in.Previews
+			m.Name, m.Days, m.Previews, m.Frequency = in.Name, in.Days, in.Previews, in.Frequency
 			if changed {
 				m.Version++
 			}
 		default:
 			return id, sql.ErrNoRows
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE monitors SET name=$3,days=$4,previews=$5,revision=revision+1,version=$6,generation=$7,paused=$8 WHERE owner=$1 AND id=$2`, o, id, m.Name, m.Days, m.Previews, m.Version, m.Generation, m.Paused)
+		resetSchedule := frequencyChanged || changed || op == "pause" || op == "resume"
+		_, e = tx.ExecContext(ctx, `UPDATE monitors SET name=$3,days=$4,previews=$5,revision=revision+1,version=$6,generation=$7,paused=$8,
+ frequency=$9,schedule_host=CASE WHEN $10 THEN nullif($11,'') ELSE schedule_host END,
+ schedule_claim=NULL,claim_until=NULL,
+ next_due=CASE WHEN NOT $12 THEN next_due WHEN $9>0 AND NOT $8 THEN clock_timestamp()+($9*60+floor(random()*31))*interval '1 second' END,
+ retry_at=CASE WHEN NOT $12 THEN retry_at END,
+ schedule_state=CASE WHEN NOT $12 OR schedule_state='suspended' AND NOT $13 THEN schedule_state ELSE '' END,
+ schedule_failures=CASE WHEN $12 THEN 0 ELSE schedule_failures END
+ WHERE owner=$1 AND id=$2`, o, id, m.Name, m.Days, m.Previews, m.Version, m.Generation, m.Paused,
+			m.Frequency, op == "save", host, resetSchedule, op == "resume" && resumeEligible)
 		if e != nil {
 			return id, e
 		}
@@ -190,24 +234,25 @@ func (s *Store) Change(ctx context.Context, o, id uuid.UUID, op string, in Monit
 }
 
 type Run struct {
-	ID      uuid.UUID
-	Version int64
-	Started time.Time
-	Status  string
+	ID             uuid.UUID
+	Version        int64
+	Started        time.Time
+	Status, Origin string
+	scheduleState  string
 	pipeline.Result
 	Delivery *Delivery `json:"delivery,omitempty"`
 }
 
 func scanRun(row interface{ Scan(...any) error }) (r Run, e error) {
 	var raw []byte
-	e = row.Scan(&r.ID, &r.Version, &r.Started, &r.Status, &raw)
+	e = row.Scan(&r.ID, &r.Version, &r.Started, &r.Status, &raw, &r.Origin)
 	if e == nil && len(raw) > 0 {
 		e = json.Unmarshal(raw, &r.Result)
 	}
 	return
 }
 
-const runSQL = "SELECT id,version,started,status,result FROM runs WHERE owner=$1 AND monitor=$2"
+const runSQL = "SELECT id,version,started,status,result,origin FROM runs WHERE owner=$1 AND monitor=$2"
 
 func (s *Store) History(ctx context.Context, o, id, run uuid.UUID, page int) ([]Run, error) {
 	if run != uuid.Nil {

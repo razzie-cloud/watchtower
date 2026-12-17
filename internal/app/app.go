@@ -36,6 +36,7 @@ type Server struct {
 	host        string
 	mux         *http.ServeMux
 	collections *ingest.Client
+	eligible    store.Eligibility
 }
 type identityKey struct{}
 type identity struct {
@@ -46,11 +47,18 @@ type identity struct {
 
 func user(r *http.Request) identity { return r.Context().Value(identityKey{}).(identity) }
 func New(cfg config.Config, storage *store.Store, verifier *gatewayidentity.Verifier, monitor *health.Monitor) (http.Handler, error) {
+	return NewWithEligibility(cfg, storage, verifier, monitor, nil)
+}
+
+func NewWithEligibility(cfg config.Config, storage *store.Store, verifier *gatewayidentity.Verifier, monitor *health.Monitor, eligible store.Eligibility) (http.Handler, error) {
+	if cfg.SchedulingEnabled && eligible == nil {
+		return nil, errors.New("Watchtower scheduling requires Gateway eligibility")
+	}
 	origin, e := url.Parse(cfg.Origin)
 	if e != nil || origin.Host == "" || verifier == nil {
 		return nil, errors.New("Watchtower requires origin and signed identity")
 	}
-	a := &Server{cfg: cfg, store: storage, verifier: verifier, health: monitor, host: origin.Host, mux: http.NewServeMux()}
+	a := &Server{cfg: cfg, store: storage, verifier: verifier, health: monitor, host: origin.Host, mux: http.NewServeMux(), eligible: eligible}
 	if cfg.CollectionsIngestOrigin != "" {
 		a.collections, e = ingest.NewClient(cfg.CollectionsIngestOrigin)
 		if e != nil {
@@ -163,12 +171,19 @@ func failure(w http.ResponseWriter, r *http.Request, e error) {
 		message = "This item is unavailable."
 	case store.ErrConflict:
 		status = 409
-	case store.ErrConnection, store.ErrDisconnect:
+	case store.ErrConnection, store.ErrDisconnect, store.ErrScheduledConnection, store.ErrSchedulingOff, store.ErrScheduleResume:
 		status = 409
 	case store.ErrRate:
 		status = 429
-	case pipeline.ErrSteps, pipeline.ErrURL, store.ErrInvalid, store.ErrLimit:
+	case pipeline.ErrSteps, pipeline.ErrURL, store.ErrInvalid, store.ErrLimit, store.ErrFrequency, store.ErrBudget:
 	default:
+		var rate store.RateError
+		if errors.As(e, &rate) {
+			seconds := max(1, int((rate.After+time.Second-1)/time.Second))
+			w.Header().Set("Retry-After", strconv.Itoa(seconds))
+			reply(w, 429, map[string]any{"error": web.SelectLanguage(r.Header.Get("Accept-Language")).T(store.ErrRate.Error()), "retryAt": rate.At.UTC()})
+			return
+		}
 		status = 500
 		message = "Could not complete the request. Try again."
 		logging.Fail(r.Context(), slog.LevelError, "watchtower_state", e)
@@ -181,6 +196,7 @@ type input struct {
 	Revision          int64
 	Name              string
 	Days              int
+	Frequency         *int
 	Steps             pipeline.Definition
 	Previews, Confirm bool
 }
@@ -225,7 +241,7 @@ func (a *Server) change(w http.ResponseWriter, r *http.Request, op string) {
 		}
 		if op == "runs" {
 			w.Header().Set("Location", "/monitors/"+id.String()+"/runs/"+run.ID.String())
-			if a.collections != nil {
+			if a.collections != nil && run.Origin == "manual" {
 				_ = a.store.Deliver(ctx, o, id, run.ID, in.Revision, a.collections)
 			}
 			run.Delivery, _ = a.store.Delivery(ctx, o, id, run.ID)
@@ -237,7 +253,7 @@ func (a *Server) change(w http.ResponseWriter, r *http.Request, op string) {
 		reply(w, 200, run)
 		return
 	default:
-		id, e = a.store.Change(ctx, o, id, op, store.Monitor{Name: in.Name, Days: in.Days, Revision: in.Revision, Steps: in.Steps, Previews: in.Previews}, in.Confirm)
+		id, e = a.changeMonitor(ctx, o, id, op, in)
 	}
 	if e != nil {
 		failure(w, r, e)
@@ -248,6 +264,43 @@ func (a *Server) change(w http.ResponseWriter, r *http.Request, op string) {
 		status = 201
 	}
 	reply(w, status, map[string]uuid.UUID{"id": id})
+}
+
+func (a *Server) changeMonitor(ctx context.Context, owner, id uuid.UUID, op string, in input) (uuid.UUID, error) {
+	m := store.Monitor{Name: in.Name, Days: in.Days, Revision: in.Revision, Steps: in.Steps, Previews: in.Previews}
+	if in.Frequency != nil {
+		m.Frequency = *in.Frequency
+	}
+	var approved bool
+	if op == "resume" || op == "save" && (in.Frequency == nil || !a.cfg.SchedulingEnabled) {
+		current, err := a.store.Get(ctx, owner, id)
+		if err != nil {
+			return id, err
+		}
+		if in.Revision != current.Revision {
+			return id, store.ErrConflict
+		}
+		if op == "save" {
+			if in.Frequency == nil {
+				m.Frequency = current.Frequency
+			} else if m.Frequency > 0 && m.Frequency != current.Frequency {
+				return id, store.ErrSchedulingOff
+			}
+		} else if current.Frequency > 0 && current.ScheduleState == "suspended" {
+			if a.eligible == nil {
+				return id, store.ErrSchedulingOff
+			}
+			ok, err := a.eligible(ctx, owner)
+			if err != nil || !ok {
+				return id, store.ErrScheduleResume
+			}
+			approved = true
+		}
+	}
+	if op == "create" && m.Frequency > 0 && !a.cfg.SchedulingEnabled {
+		return id, store.ErrSchedulingOff
+	}
+	return a.store.ChangeSchedule(ctx, owner, id, op, m, in.Confirm, approved)
 }
 
 type view struct {
@@ -264,12 +317,16 @@ type view struct {
 	Next, Back                             int
 	Connection                             *store.Connection
 	CollectionsOrigin                      string
+	Scheduling                             bool
+	ScheduleCost                           int
+	NextCheck                              *time.Time
 }
 
 func (a *Server) page(w http.ResponseWriter, r *http.Request) {
 	ctx, o := r.Context(), user(r).ID
 	v := view{Language: web.SelectLanguage(r.Header.Get("Accept-Language")), User: user(r), Home: a.cfg.LandingOrigin, Account: a.verifier.AccountURL(a.cfg.LandingOrigin)}
 	v.CollectionsOrigin = a.cfg.CollectionsOrigin
+	v.Scheduling = a.cfg.SchedulingEnabled
 	id, e := pathID(r, "id")
 	if e != nil {
 		failure(w, r, e)
@@ -379,6 +436,18 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) {
 	if e != nil {
 		failure(w, r, e)
 		return
+	}
+	if v.Screen == "editor" && (v.Scheduling || v.Monitor.Frequency > 0) {
+		total, current, err := a.store.ScheduleUsage(ctx, o, id)
+		if err != nil {
+			failure(w, r, err)
+			return
+		}
+		v.ScheduleCost = total - current
+		v.NextCheck = v.Monitor.NextDue
+		if v.Monitor.RetryAt != nil && (v.NextCheck == nil || v.Monitor.RetryAt.After(*v.NextCheck)) {
+			v.NextCheck = v.Monitor.RetryAt
+		}
 	}
 	raw, e := json.Marshal(v.Monitor)
 	if e != nil {

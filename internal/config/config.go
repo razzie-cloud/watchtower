@@ -18,6 +18,8 @@ import (
 )
 
 type Config struct {
+	SchedulingEnabled                             bool
+	EligibilityOrigin, EligibilityTokenFile       string
 	Port, Origin, LandingOrigin, AccessGatewayURL string
 	PostgresURI, PostgresURIFrom, PasswordFile    string
 	BrokerTokenFile, BrokerCAFile, LogLevel       string
@@ -47,6 +49,10 @@ func Load(args []string, env func(string) string) (Config, error) {
 	str(&c.LogLevel, "log-level", "LOG_LEVEL", "INFO")
 	str(&c.CollectionsOrigin, "collections-origin", "COLLECTIONS_ORIGIN", "")
 	str(&c.CollectionsIngestOrigin, "collections-ingest-origin", "COLLECTIONS_INGEST_ORIGIN", "")
+	var enabled string
+	str(&enabled, "scheduling-enabled", "SCHEDULING_ENABLED", "false")
+	str(&c.EligibilityOrigin, "eligibility-origin", "ELIGIBILITY_ORIGIN", "")
+	str(&c.EligibilityTokenFile, "eligibility-token-file", "ELIGIBILITY_TOKEN_FILE", "")
 	if err := f.Parse(args); err != nil {
 		return c, errors.New("invalid command-line configuration")
 	}
@@ -70,6 +76,14 @@ func Load(args []string, env func(string) string) (Config, error) {
 	}
 	if c.PostgresURI == "" && c.PostgresURIFrom == "" {
 		return c, errors.New("set POSTGRES_URI or POSTGRES_URI_FROM")
+	}
+	c.SchedulingEnabled, err = strconv.ParseBool(enabled)
+	if err != nil {
+		return c, errors.New("SCHEDULING_ENABLED must be a boolean")
+	}
+	if c.SchedulingEnabled && (!validOrigin(c.EligibilityOrigin) || !strings.HasPrefix(c.EligibilityOrigin, "http://") ||
+		c.EligibilityOrigin == c.Origin || c.EligibilityTokenFile == "") {
+		return c, errors.New("scheduling requires a private HTTP eligibility origin and token file")
 	}
 	c.LogLevel = strings.ToUpper(c.LogLevel)
 	if (c.CollectionsOrigin == "") != (c.CollectionsIngestOrigin == "") {

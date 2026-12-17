@@ -57,7 +57,7 @@ func TestAcceptance(t *testing.T) {
 		t.Fatal(e)
 	}
 	observe := func(d pipeline.Definition) store.Run {
-		if _, e = db.Exec("DELETE FROM fetch_limits"); e != nil {
+		if _, e = db.Exec("DELETE FROM fetch_limits; DELETE FROM source_starts"); e != nil {
 			t.Fatal(e)
 		}
 		r, e := s.Observe(ctx, o, id, uuid.New(), 1, d)
@@ -69,7 +69,7 @@ func TestAcceptance(t *testing.T) {
 	if r := observe(nil); r.Notify || r.HasPrevious || r.Output != `"v1"` {
 		t.Fatal(r)
 	}
-	if _, e = s.Observe(ctx, o, id, uuid.New(), 1, nil); e != store.ErrRate {
+	if _, e = s.Observe(ctx, o, id, uuid.New(), 1, nil); !errors.Is(e, store.ErrRate) {
 		t.Fatal(e)
 	}
 	body = ""
@@ -178,7 +178,7 @@ func TestDefinitionAndRetention(t *testing.T) {
 		t.Fatal(e)
 	}
 	check := func(wantPrevious bool) {
-		if _, e := db.Exec("DELETE FROM fetch_limits"); e != nil {
+		if _, e := db.Exec("DELETE FROM fetch_limits; DELETE FROM source_starts"); e != nil {
 			t.Fatal(e)
 		}
 		r, e := s.Observe(ctx, o, id, uuid.New(), m.Revision, nil)

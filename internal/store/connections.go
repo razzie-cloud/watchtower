@@ -67,6 +67,9 @@ func (s *Store) BeginPairing(ctx context.Context, o, id uuid.UUID, revision int6
 	if e != nil {
 		return "", e
 	}
+	if m.Frequency > 0 {
+		return "", ErrScheduledConnection
+	}
 	if m.Revision != revision || m.Paused || !supports(m, trigger) {
 		return "", ErrConnection
 	}
@@ -124,7 +127,7 @@ func (s *Store) ClaimPairing(ctx context.Context, o uuid.UUID, state, code strin
 	if e = ingest.Decode(raw, &in.Source); e != nil {
 		return in, e
 	}
-	if m.Revision != revision || m.Version != in.Version || m.Paused {
+	if m.Revision != revision || m.Version != in.Version || m.Paused || m.Frequency > 0 {
 		return in, ErrConnection
 	}
 	in.Code = code
@@ -152,7 +155,7 @@ func (s *Store) SaveCredential(ctx context.Context, o uuid.UUID, in ingest.Excha
 		return ErrConnection
 	}
 	var bound ingest.Source
-	if ingest.Decode(raw, &bound) != nil || bound != in.Source || m.Revision != revision || m.Version != in.Version || m.Paused {
+	if ingest.Decode(raw, &bound) != nil || bound != in.Source || m.Revision != revision || m.Version != in.Version || m.Paused || m.Frequency > 0 {
 		return ErrConnection
 	}
 	if _, e = readConnection(ctx, tx, o, id, true); e != nil && !errors.Is(e, sql.ErrNoRows) {

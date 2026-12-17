@@ -201,7 +201,7 @@ func TestDeliveryEligibilityAndHistoryBound(t *testing.T) {
 			}
 			observe := func(draft bool) store.Run {
 				t.Helper()
-				if _, e = db.Exec(`DELETE FROM fetch_limits`); e != nil {
+				if _, e = db.Exec(`DELETE FROM fetch_limits; DELETE FROM source_starts`); e != nil {
 					t.Fatal(e)
 				}
 				var d pipeline.Definition

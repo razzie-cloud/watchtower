@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -26,7 +27,9 @@ func TestBrowser(t *testing.T) {
 			db := testDB(t)
 			s := store.WithTransport(db, transport(func(*http.Request) (*http.Response, error) { return response(`{"version":"<img src=x>"}`) }))
 			o := uuid.New()
-			id, e := s.Change(t.Context(), o, uuid.Nil, "create", sample(), false)
+			m := sample()
+			m.Frequency = 60
+			id, e := s.Change(t.Context(), o, uuid.Nil, "create", m, false)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -36,7 +39,8 @@ func TestBrowser(t *testing.T) {
 			}
 			signer := newTestSigner(t, testOrigin)
 			signer.admin = true
-			handler, e := New(config.Config{Origin: testOrigin, LandingOrigin: "https://home.example"}, s, signer.verifier, nil)
+			handler, e := NewWithEligibility(config.Config{Origin: testOrigin, LandingOrigin: "https://home.example", SchedulingEnabled: true},
+				s, signer.verifier, nil, func(context.Context, uuid.UUID) (bool, error) { return true, nil })
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -98,6 +102,16 @@ func TestBrowser(t *testing.T) {
                               save.scrollIntoView({block:'center'});await frame();
                               const a=save.getBoundingClientRect(),b=cancel.getBoundingClientRect();
                               assert(a.height===b.height&&a.top===b.top,'save and cancel alignment '+JSON.stringify([a,b]));`)
+							b.Run(`const f=el('[name=frequency]'),name=el('[name=name]'),url=el('[name=url]'),first=el('#editor article');
+							  const a=f.getBoundingClientRect(),b=name.getBoundingClientRect();
+							  assert(first.contains(f)&&a.top>b.bottom&&a.bottom<url.getBoundingClientRect().top,'frequency belongs below the name in the first box');
+							  assert(Math.abs(a.left-b.left)<1&&Math.abs(a.right-b.right)<1&&a.height===b.height,'frequency and name fields align');
+							  assert([...f.options].map(o=>o.value).join(',')==='0,60,180,360,720,1440','hourly is the shortest selectable interval');
+							  assert(f.value==='60'&&el('#schedule-budget').textContent.includes('1'),'saved schedule budget');
+							  assert(el('aside time').textContent,'next check');
+							  f.scrollIntoView({block:'center'});await frame();`)
+							shot(t, b, fmt.Sprintf("schedule-%s-%s-%d", lang, theme, width), width)
+							b.Run(`el('#editor button[type=submit]').scrollIntoView({block:'center'});await frame();`)
 							shot(t, b, fmt.Sprintf("actions-%s-%s-%d", lang, theme, width), width)
 							b.Run(`window.scrollTo(0,0);await frame();`)
 						}
@@ -135,8 +149,8 @@ func TestBrowser(t *testing.T) {
               el('#editor a[href="/monitors"]').click();await frame();assert(prompted&&name.isConnected,'keep draft');
               window.confirm=()=>true;el('#editor a[href="/monitors"]').click();await wait(()=>document.querySelector('.card h2 a'));
               window.confirm=original;assert(header===el('header')&&location.pathname==='/monitors','cancel returns to list');`)
-			b.Run(`window.shell=el('header');el('.card h2 a').click();await wait(()=>document.querySelector('#editor'));assert(window.shell===el('header'),'stable header');el('#test').click();await wait(()=>document.querySelector('#result pre'));assert(!document.querySelector('#result img'),'inert output');assert(el('#result pre').textContent.includes('img'),'preview');el('#add-index').click();el('.path-part:last-child button').click();assert(el('.path-part input').type==='number','keyboard order');el('.path-part button:last-child').click();assert(document.querySelectorAll('.path-part').length===1,'remove');el('[name=name]').value='Updated';el('button[type=submit]').click();`)
-			b.Run(`await wait(()=>document.querySelector('h1')?.textContent==='Updated');assert(window.shell===el('header'),'shell after save');`)
+			b.Run(`window.shell=el('header');el('.card h2 a').click();await wait(()=>document.querySelector('#editor'));assert(window.shell===el('header'),'stable header');el('#test').click();await wait(()=>document.querySelector('#result pre'));assert(!document.querySelector('#result img'),'inert output');assert(el('#result pre').textContent.includes('img'),'preview');el('#add-index').click();el('.path-part:last-child button').click();assert(el('.path-part input').type==='number','keyboard order');el('.path-part button:last-child').click();assert(document.querySelectorAll('.path-part').length===1,'remove');el('[name=name]').value='Updated';const f=el('[name=frequency]');f.value='180';f.dispatchEvent(new Event('input',{bubbles:true}));assert(parseFloat(el('#schedule-budget').textContent.split('·')[1].trim().replace(',','.'))===0.33,'proposed usage');el('button[type=submit]').click();`)
+			b.Run(`await wait(()=>document.querySelector('h1')?.textContent==='Updated');assert(window.shell===el('header'),'shell after save');assert(el('[name=frequency]').value==='180','frequency persisted');`)
 			b.Run(`await wait(()=>!document.querySelector('.htmx-settling'));el('a[href="/notifications"]').click();
              await wait(()=>location.pathname==='/notifications'&&!document.querySelector('#editor,.htmx-settling'));
              history.back();await wait(()=>document.querySelector('#editor')&&document.querySelector('h1')?.textContent==='Updated');

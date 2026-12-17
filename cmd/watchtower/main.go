@@ -15,6 +15,7 @@ import (
 	"github.com/razzie-cloud/watchtower/internal/app"
 	"github.com/razzie-cloud/watchtower/internal/config"
 	"github.com/razzie-cloud/watchtower/internal/db"
+	"github.com/razzie-cloud/watchtower/internal/eligibility"
 	"github.com/razzie-cloud/watchtower/internal/gatewayidentity"
 	"github.com/razzie-cloud/watchtower/internal/health"
 	"github.com/razzie-cloud/watchtower/internal/healthcheck"
@@ -59,9 +60,23 @@ func run() error {
 		return logging.Wrap("gateway_identity", err)
 	}
 	monitor := health.New(health.Check{Name: "postgres", Ping: database.PingContext}, health.Check{Name: "gateway", Ping: identity.Ready})
-	handler, err := app.New(cfg, storage, identity, monitor)
+	var check store.Eligibility
+	if cfg.SchedulingEnabled {
+		client, err := eligibility.New(cfg.EligibilityOrigin, cfg.EligibilityTokenFile)
+		if err != nil {
+			return logging.Wrap("schedule_eligibility", err)
+		}
+		check = client.Check
+	}
+	handler, err := app.NewWithEligibility(cfg, storage, identity, monitor, check)
 	if err != nil {
 		return logging.Wrap("app_init", err)
+	}
+	if check != nil {
+		worker, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); storage.Schedule(worker, check) }()
+		defer func() { cancel(); <-done }()
 	}
 	maintenance, stopMaintenance := context.WithCancel(ctx)
 	finished := make(chan struct{})

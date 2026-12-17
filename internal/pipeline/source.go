@@ -9,8 +9,11 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/idna"
 )
 
 const maxInput = 1 << 20
@@ -23,13 +26,17 @@ func source(raw string) (*url.URL, error) {
 	if err != nil || len(raw) > 2048 || strings.ContainsAny(raw, "#\\") || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || (u.Port() != "" && u.Port() != "443") || strings.HasSuffix(u.Host, ":") {
 		return nil, ErrURL
 	}
-	h := u.Hostname()
-	if ip, e := netip.ParseAddr(h); e == nil {
-		if !public(ip) {
-			return nil, ErrURL
-		}
-	} else if !dnsName.MatchString(h) || !strings.Contains(h, ".") || strings.HasSuffix(strings.ToLower(strings.TrimSuffix(h, ".")), ".localhost") {
-		return nil, ErrURL
+	port := u.Port()
+	h, e := canonicalHost(u.Hostname())
+	if e != nil {
+		return nil, e
+	}
+	u.Host = h
+	if strings.Contains(h, ":") {
+		u.Host = "[" + h + "]"
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(h, port)
 	}
 	q, e := url.ParseQuery(u.RawQuery)
 	if e != nil {
@@ -46,6 +53,54 @@ func source(raw string) (*url.URL, error) {
 		}
 	}
 	return u, nil
+}
+
+// Host returns the same hostname used for TLS and the guarded dial.
+func Host(raw string) (string, error) {
+	u, err := source(raw)
+	if err != nil {
+		return "", err
+	}
+	return u.Hostname(), nil
+}
+
+func canonicalHost(raw string) (string, error) {
+	if ip, err := netip.ParseAddr(raw); err == nil {
+		if public(ip) {
+			return ip.Unmap().String(), nil
+		}
+		return "", ErrURL
+	}
+	h, err := idna.Lookup.ToASCII(raw)
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	if err != nil || !dnsName.MatchString(h) || strings.HasSuffix(h, ".") || strings.HasSuffix(h, ".localhost") {
+		return "", ErrURL
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		if public(ip) {
+			return ip.Unmap().String(), nil
+		}
+		return "", ErrURL
+	}
+	if !strings.Contains(h, ".") {
+		return "", ErrURL
+	}
+	return h, nil
+}
+
+type retryError struct {
+	time.Time
+}
+
+func (retryError) Error() string { return ErrFetch.Error() }
+
+func sourceRetryAfter(raw string) time.Time {
+	if seconds, err := strconv.ParseUint(raw, 10, 63); err == nil {
+		// Keep the timestamp representable in JSON and PostgreSQL.
+		return time.Now().Add(time.Duration(min(seconds, uint64((1<<63-1)/time.Second))) * time.Second)
+	}
+	at, _ := http.ParseTime(raw)
+	return at
 }
 
 // Match Notes' special-use exclusions, also limiting IPv6 to global allocations.
@@ -83,6 +138,9 @@ func Transport() http.RoundTripper {
 			if e != nil || port != "443" {
 				return nil, blocked
 			}
+			if _, err := netip.ParseAddr(host); err != nil {
+				host += "."
+			}
 			ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 			if e != nil || !checked(ips) {
 				return nil, blocked
@@ -99,12 +157,13 @@ func Transport() http.RoundTripper {
 }
 
 func fetch(ctx context.Context, transport http.RoundTripper, s Step) ([]byte, error) {
-	if _, e := source(s.URL); e != nil {
+	u, e := source(s.URL)
+	if e != nil {
 		return nil, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, e := http.NewRequestWithContext(ctx, "GET", s.URL, nil)
+	req, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if e != nil {
 		return nil, ErrURL
 	}
@@ -119,6 +178,9 @@ func fetch(ctx context.Context, transport http.RoundTripper, s Step) ([]byte, er
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 || res.Header.Get("Content-Encoding") != "" {
+		if at := sourceRetryAfter(res.Header.Get("Retry-After")); !at.IsZero() {
+			return nil, retryError{at}
+		}
 		return nil, ErrFetch
 	}
 	body, e := io.ReadAll(io.LimitReader(res.Body, maxInput+1))
