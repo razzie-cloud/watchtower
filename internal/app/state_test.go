@@ -45,6 +45,7 @@ func TestAcceptance(t *testing.T) {
 	})
 	s := store.WithTransport(db, tr)
 	m := sample()
+	m.Steps[5].Message = "{monitor} → {value}"
 	o, other := uuid.New(), uuid.New()
 	id, e := s.Change(ctx, o, uuid.Nil, "create", m, false)
 	if e != nil {
@@ -117,7 +118,7 @@ func TestAcceptance(t *testing.T) {
 	if e = s.Sweep(ctx); e != nil {
 		t.Fatal(e)
 	}
-	if ns, e = s.Inbox(ctx, o, "", "", 0); e != nil || len(ns) != 1 || ns[0].Retained || !ns[0].Seen {
+	if ns, e = s.Inbox(ctx, o, "", "", 0); e != nil || len(ns) != 1 || ns[0].Message != "Latest release → v2" || ns[0].Retained || !ns[0].Seen {
 		t.Fatal(ns, e)
 	}
 	if r := observe(nil); !r.HasPrevious || r.Notify {

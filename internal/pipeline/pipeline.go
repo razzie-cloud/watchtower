@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -35,6 +36,7 @@ type Step struct {
 	URL, Accept string
 	Path        []Part
 	Rule, Value string
+	Message     string `json:",omitempty"`
 }
 type Definition []Step
 type Detail struct {
@@ -95,6 +97,9 @@ func (d Definition) Validate() error {
 	for _, s := range d {
 		c, ok := registry[key{s.Kind, s.Version}]
 		if !ok || s.ID == uuid.Nil || seen[s.ID] || c.input != typ || c.order <= order {
+			return ErrSteps
+		}
+		if s.Message != "" && (s.Kind != "notify" || utf8.RuneCountInString(s.Message) > 500 || strings.ContainsRune(s.Message, 0)) {
 			return ErrSteps
 		}
 		seen[s.ID] = true

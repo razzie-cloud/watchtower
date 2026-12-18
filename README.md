@@ -180,3 +180,14 @@ reconnect after compromise. After restore keep ingestion off, invalidate restore
 Collections grants/codes, discard stale Watchtower pairings, secrets and queued
 payloads, and reconnect before resuming. Do not drop user records for rollback.
 See the parent `docs/plans/watchtower-collections.md`.
+
+## Custom inbox text
+
+Enter up to 500 characters under **Compare and notify**. For example,
+`{monitor} released {value}` displays the monitor name and selected JSON
+(strings without quotes, truncated after 256 characters). Substitution is
+literal and single-pass. Blank text uses the reader's localized default.
+The rendered message stays in the inbox even after clearing run history.
+Editing this step resets comparison and requires review of any connected
+Collections mapping. Apply migration 6 and update all replicas before using
+custom messages so older workers cannot omit the text.

@@ -289,6 +289,7 @@ func (s *Store) History(ctx context.Context, o, id, run uuid.UUID, page int) ([]
 }
 
 type Notice struct {
+	Message          string
 	ID, Monitor, Run uuid.UUID
 	Name             string
 	Created          time.Time
@@ -296,7 +297,7 @@ type Notice struct {
 }
 
 func (s *Store) Inbox(ctx context.Context, o uuid.UUID, monitor string, status string, days int) ([]Notice, error) {
-	rows, e := s.db.QueryContext(ctx, `SELECT n.id,n.monitor,n.run,m.name,n.created,n.seen,r.id IS NOT NULL FROM notifications n
+	rows, e := s.db.QueryContext(ctx, `SELECT n.message,n.id,n.monitor,n.run,m.name,n.created,n.seen,r.id IS NOT NULL FROM notifications n
  JOIN monitors m ON (m.owner,m.id)=(n.owner,n.monitor)
  LEFT JOIN runs r ON (r.owner,r.monitor,r.id)=(n.owner,n.monitor,n.run)
  WHERE n.owner=$1 AND ($2='' OR n.monitor=NULLIF($2,'')::uuid)
@@ -310,7 +311,7 @@ func (s *Store) Inbox(ctx context.Context, o uuid.UUID, monitor string, status s
 	var out []Notice
 	for rows.Next() {
 		var n Notice
-		if e = rows.Scan(&n.ID, &n.Monitor, &n.Run, &n.Name, &n.Created, &n.Seen, &n.Retained); e != nil {
+		if e = rows.Scan(&n.Message, &n.ID, &n.Monitor, &n.Run, &n.Name, &n.Created, &n.Seen, &n.Retained); e != nil {
 			return nil, e
 		}
 		out = append(out, n)

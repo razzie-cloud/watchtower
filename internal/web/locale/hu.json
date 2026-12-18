@@ -1,4 +1,6 @@
 {
+  "Notification text (optional)": "Értesítési szöveg (nem kötelező)",
+  "Use {monitor} for the name and {value} for a JSON preview. The inbox keeps this text after history expires.": "A {monitor} helyére a név, a {value} helyére a JSON előnézete kerül. Az üzenet az előzmények lejárta után is megmarad.",
   "Monitor": "Figyelő",
   "All monitors": "Minden figyelő",
   "Status": "Állapot",

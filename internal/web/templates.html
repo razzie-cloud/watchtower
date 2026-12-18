@@ -63,6 +63,7 @@
 <option value="above">{{.T "Above a number"}}</option>
 <option value="below">{{.T "Below a number"}}</option>
 <option value="equals">{{.T "Equals a JSON value"}}</option></select></label>
+<label id="notification-message">{{.T "Notification text (optional)"}}<input name="message" maxlength="500" aria-describedby="message-help"><small id="message-help">{{.T "Use {monitor} for the name and {value} for a JSON preview. The inbox keeps this text after history expires."}}</small></label>
 <div id="threshold" hidden><label>{{.T "JSON value"}}<input name="value" maxlength="2048"></label><small>{{.T "Every matching run sends a notification, including the first."}}</small></div>
 <small id="first">{{.T "The first successful run sets the baseline. Editing the pipeline starts a new baseline."}}</small>
 </article>
@@ -148,7 +149,7 @@
 {{range .Notices}}
 <article class="row card" data-id="{{.ID}}">
 <div><h2>{{if .Retained}}<a href="/monitors/{{.Monitor}}/runs/{{.Run}}">{{.Name}}</a>{{else}}<a href="/monitors/{{.Monitor}}">{{.Name}}</a>{{end}}</h2>
-<p>{{$.T "The saved condition matched."}} {{if not .Retained}}{{$.T "Run details have expired."}}{{end}}</p>
+<p>{{if .Message}}{{.Message}}{{else}}{{$.T "The saved condition matched."}}{{end}} {{if not .Retained}}{{$.T "Run details have expired."}}{{end}}</p>
 <small>{{.Created.UTC.Format "2006-01-02 15:04:05 UTC"}}</small></div>
 {{if not .Seen}}<button data-action="read">{{$.T "Mark as read"}}</button>{{end}}
 </article>

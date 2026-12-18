@@ -111,6 +111,8 @@ func TestBrowser(t *testing.T) {
 							  assert(el('aside time').textContent,'next check');
 							  f.scrollIntoView({block:'center'});await frame();`)
 							shot(t, b, fmt.Sprintf("schedule-%s-%s-%d", lang, theme, width), width)
+							b.Run(`const m=el("[name=message]"),r=el("[name=rule]").getBoundingClientRect(),a=m.getBoundingClientRect();assert(a.left===r.left&&a.width===r.width,"message alignment");m.scrollIntoView({block:"center"});await frame();`)
+							shot(t, b, fmt.Sprintf("message-%s-%s-%d", lang, theme, width), width)
 							b.Run(`el('#editor button[type=submit]').scrollIntoView({block:'center'});await frame();`)
 							shot(t, b, fmt.Sprintf("actions-%s-%s-%d", lang, theme, width), width)
 							b.Run(`window.scrollTo(0,0);await frame();`)

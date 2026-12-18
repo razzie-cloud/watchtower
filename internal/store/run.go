@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -186,7 +187,7 @@ func (s *Store) finish(ctx context.Context, o uuid.UUID, m Monitor, r Run, lease
 			return e
 		}
 		if r.Notify {
-			_, e = tx.ExecContext(ctx, "INSERT INTO notifications(owner,monitor,id,run,step) VALUES($1,$2,$3,$4,$5)", o, m.ID, uuid.New(), r.ID, m.Steps[len(m.Steps)-1].ID)
+			_, e = tx.ExecContext(ctx, "INSERT INTO notifications(owner,monitor,id,run,step,message) VALUES($1,$2,$3,$4,$5,$6)", o, m.ID, uuid.New(), r.ID, m.Steps[len(m.Steps)-1].ID, notificationMessage(m, r.Output))
 			if e != nil {
 				return e
 			}
@@ -254,4 +255,22 @@ func (s *Store) Maintain(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// Render once so renames and history expiry cannot change an inbox item.
+func notificationMessage(m Monitor, output string) string {
+	message := strings.TrimSpace(m.Steps[len(m.Steps)-1].Message)
+	if message == "" {
+		return ""
+	}
+	if strings.HasPrefix(output, `"`) {
+		var value string
+		if json.Unmarshal([]byte(output), &value) == nil {
+			output = value
+		}
+	}
+	if preview := []rune(output); len(preview) > 256 {
+		output = string(preview[:256]) + "…"
+	}
+	return strings.NewReplacer("{monitor}", m.Name, "{value}", output).Replace(message)
 }

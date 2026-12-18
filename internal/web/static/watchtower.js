@@ -205,6 +205,7 @@ function init() {
     field("url").value=step("fetch")?.URL || "";
     field("accept").value=step("fetch")?.Accept || "application/json";
     field("rule").value=step("condition")?.Rule || (!steps.length?"changed":step("compare")?"none":"extract");
+    field("message").value=step("notify")?.Message || "";
     field("value").value=step("condition")?.Value || "";
     for(const part of step("select")?.Path||[])add(part,false);
     app.querySelector("#add-key").onclick=()=>add({Key:""});
@@ -222,6 +223,7 @@ function init() {
         budget.textContent = t("Scheduled checks per hour · {used} of 48").replace("{used}",checks);
       }
       app.querySelector("#property").hidden=!field("project").checked;
+      app.querySelector("#notification-message").hidden=!threshold() && field("rule").value!=="changed";
       app.querySelector("#threshold").hidden=!threshold();
       app.querySelector("#first").hidden=threshold();
     }
@@ -233,7 +235,7 @@ function init() {
       if(field("project").checked) Steps.push(make("project",{Path:[{Key:field("property").value}]}));
       const Rule=field("rule").value;
       if(Rule!=="extract")Steps.push(make("compare"));
-      if(Rule==="changed"||threshold())Steps.push(make("condition",{Rule,Value:threshold()?field("value").value:""}),make("notify"));
+      if(Rule==="changed"||threshold())Steps.push(make("condition",{Rule,Value:threshold()?field("value").value:""}),make("notify",{Message:field("message").value}));
       return {Name:field("name").value,Days:field("days").valueAsNumber,Previews:field("previews").checked,Revision:m.Revision,Frequency:frequency ? Number(frequency.value) : undefined,Steps};
     }
     form.onsubmit=e=>{
