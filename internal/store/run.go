@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/razzie-cloud/watchtower/internal/pipeline"
+	"github.com/razzie-cloud/watchtower/internal/telegram"
 )
 
 // Drafts use the same leases as observations, without writing a run.
@@ -187,7 +188,11 @@ func (s *Store) finish(ctx context.Context, o uuid.UUID, m Monitor, r Run, lease
 			return e
 		}
 		if r.Notify {
-			_, e = tx.ExecContext(ctx, "INSERT INTO notifications(owner,monitor,id,run,step,message) VALUES($1,$2,$3,$4,$5,$6)", o, m.ID, uuid.New(), r.ID, m.Steps[len(m.Steps)-1].ID, notificationMessage(m, r.Output))
+			notice := uuid.New()
+			_, e = tx.ExecContext(ctx, "INSERT INTO notifications(owner,monitor,id,run,step,message) VALUES($1,$2,$3,$4,$5,$6)", o, m.ID, notice, r.ID, m.Steps[len(m.Steps)-1].ID, notificationMessage(m, r.Output))
+			if e == nil && s.Telegram != nil {
+				e = telegram.Enqueue(ctx, tx, o, m.ID, notice)
+			}
 			if e != nil {
 				return e
 			}

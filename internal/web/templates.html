@@ -3,10 +3,16 @@
 <main id="watchtower-app" tabindex="-1" data-state="{{.State}}" data-collections-origin="{{.CollectionsOrigin}}" data-screen="{{.Screen}}" data-messages="{{.Language.BrowserMessages}}" hx-boost="true" hx-target="#watchtower-app" hx-swap="outerHTML" hx-history="false" hx-sync="this:replace">
 <div id="main">
 <div class="tabs row">
-<a href="/monitors" {{if ne .Screen "inbox"}}aria-current="page"{{end}}>{{.T "Monitors"}}</a>
+<a href="/monitors" {{if not (eq .Screen "inbox" "telegram-admin")}}aria-current="page"{{end}}>{{.T "Monitors"}}</a>
 <a href="/notifications" {{if eq .Screen "inbox"}}aria-current="page"{{end}}>{{.T "Inbox"}}</a>
+{{if .ShowBotSettings}}<a href="/admin/telegram" {{if eq .Screen "telegram-admin"}}aria-current="page"{{end}}>{{.T "Bot settings"}}</a>{{end}}
 </div>
 <div class="row page-heading"><h1>{{.Title}}</h1>
+{{if eq .Screen "inbox"}}{{with .Telegram}}{{if .Username}}
+<button type="button" class="secondary outline" id="telegram-open" aria-haspopup="dialog" aria-controls="telegram-dialog">
+{{if .Linked}}<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8 3 3 7-7"/></svg><span>{{$.T "Telegram connected"}}</span>{{else if .Suspended}}{{$.T "Telegram"}}{{else}}{{$.T "Connect Telegram"}}{{end}}
+</button>
+{{end}}{{end}}{{end}}
 {{if eq .Screen "list"}}<a role="button" href="/monitors/new"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>{{.T "Create monitor"}}</a>{{end}}
 {{if eq .Screen "history"}}<a role="button" class="secondary outline" href="/monitors/{{.Monitor.ID}}">{{.T "Edit monitor"}}</a>{{end}}
 {{if and (eq .Screen "editor") .Monitor.Revision}}<a role="button" class="secondary outline" href="/monitors/{{.Monitor.ID}}/runs">{{.T "History"}}</a>{{end}}
@@ -64,6 +70,12 @@
 <option value="below">{{.T "Below a number"}}</option>
 <option value="equals">{{.T "Equals a JSON value"}}</option></select></label>
 <label id="notification-message">{{.T "Notification text (optional)"}}<input name="message" maxlength="500" aria-describedby="message-help"><small id="message-help">{{.T "Use {monitor} for the name and {value} for a JSON preview. The inbox keeps this text after history expires."}}</small></label>
+{{with .Telegram}}{{if and .Linked (not .Suspended)}}
+<div id="telegram" data-revision="{{.Revision}}" data-generation="{{.Generation}}">
+<label><input id="telegram-rule" type="checkbox" role="switch" {{if .Consent}}checked{{end}}> {{$.T "Send to Telegram"}}</label>
+<small>{{$.T "Telegram receives monitor names and messages, including selected values. Copies may survive deletion. Save name or pipeline changes before enabling delivery again."}}</small>
+</div>
+{{end}}{{end}}
 <div id="threshold" hidden><label>{{.T "JSON value"}}<input name="value" maxlength="2048"></label><small>{{.T "Every matching run sends a notification, including the first."}}</small></div>
 <small id="first">{{.T "The first successful run sets the baseline. Editing the pipeline starts a new baseline."}}</small>
 </article>
@@ -133,7 +145,48 @@
 {{if .Steps}}<details><summary>{{$.T "Step details"}}</summary>{{range .Steps}}<div class="row"><strong>{{$.T .Kind}}</strong><small>{{$.T "%d µs · %d B" .Micros .Bytes}}</small></div>{{if .Failure}}<p>{{$.T .Failure}}</p>{{end}}{{if .Preview}}<pre>{{.Preview}}</pre>{{end}}{{end}}</details>{{end}}
 </article>
 {{else}}<article>{{.T "No runs yet."}}</article>{{end}}
+{{else if eq .Screen "telegram-admin"}}
+{{with .Telegram}}
+<article id="telegram" data-revision="{{.Revision}}">
+{{if .Username}}
+<p role="status"><strong>@{{.Username}}</strong> · {{if .Suspended}}{{$.T "Suspended"}}{{else if .Delayed}}{{$.T "Telegram temporarily unavailable"}}{{else}}{{$.T "Available"}}{{end}}</p>
+<p class="muted">{{$.T "Last changed"}} · <time data-local-time datetime="{{.Changed.Format "2006-01-02T15:04:05Z07:00"}}"></time></p>
+{{end}}
+<p>{{$.T "Use a dedicated bot for all Watchtower users. Saving a token cancels pending connections and queued messages."}}</p>
+<label>{{$.T "BotFather token"}}<input id="telegram-token" type="password" maxlength="150" autocomplete="off"></label>
+<div class="row"><button data-telegram="configure">{{$.T "Verify and save"}}</button>
+{{if .Username}}<button class="secondary outline" data-telegram="remove">{{$.T "Remove bot"}}</button>{{end}}</div>
+</article>
+{{end}}
 {{else}}
+{{with .Telegram}}{{if .Username}}
+<dialog id="telegram-dialog" aria-labelledby="telegram-heading">
+<article id="telegram" data-revision="{{.Revision}}" data-generation="{{.Generation}}">
+<div class="row"><h2 id="telegram-heading">{{$.T "Telegram"}}</h2>
+<button type="button" class="close" id="telegram-close" aria-label="{{$.T "Close"}}"></button></div>
+<p role="alert" id="telegram-feedback" hidden></p>
+<p>@{{.Username}} · {{if .Suspended}}{{$.T "Suspended"}}{{else if .Delayed}}{{$.T "Telegram temporarily unavailable"}}{{else if .Linked}}{{$.T "Connected"}}{{else}}{{$.T "Available"}}{{end}}</p>
+{{if .Outcome}}<p role="status">{{$.T .Outcome}} · {{$.T "Queue time · %d s" .Age}}</p>{{end}}
+{{if .Linked}}
+<p>{{$.T "Enable Telegram on each saved monitor you want to receive."}}</p>
+<div class="row">{{if not .Suspended}}<button data-telegram="test">{{$.T "Send test message"}}</button>{{end}}
+<button class="secondary outline" data-telegram="disconnect">{{$.T "Disconnect Telegram"}}</button></div>
+{{else if not .Suspended}}
+<div id="telegram-start" hidden>
+<p><a id="telegram-link" target="_blank" rel="noopener noreferrer" hx-boost="false">{{$.T "Open Telegram and press Start"}}</a></p>
+<label>{{$.T "Or copy this private command"}}<input readonly id="telegram-command" autocomplete="off"></label>
+</div>
+<div id="telegram-confirm" {{if not .Pending}}hidden{{end}}>
+<label>{{$.T "Enter the code from the private chat within ten minutes."}}<input id="telegram-code" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+</div>
+<div class="row">
+<button data-telegram="confirm" {{if not .Pending}}hidden{{end}}>{{$.T "Confirm code"}}</button>
+<button data-telegram="connect" class="secondary outline">{{$.T "Get a new link"}}</button>
+</div>
+{{end}}
+</article>
+</dialog>
+{{end}}{{end}}
 <form id="filters" action="/notifications" method="get">
 <label>{{.T "Monitor"}}<select name="monitor"><option value="">{{.T "All monitors"}}</option>
 {{range .Monitors}}<option value="{{.ID}}" {{if eq $.FilterMonitor .ID.String}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>

@@ -25,6 +25,7 @@ import (
 	"github.com/razzie-cloud/watchtower/internal/logging"
 	"github.com/razzie-cloud/watchtower/internal/pipeline"
 	"github.com/razzie-cloud/watchtower/internal/store"
+	"github.com/razzie-cloud/watchtower/internal/telegram"
 	"github.com/razzie-cloud/watchtower/internal/web"
 )
 
@@ -51,6 +52,9 @@ func New(cfg config.Config, storage *store.Store, verifier *gatewayidentity.Veri
 }
 
 func NewWithEligibility(cfg config.Config, storage *store.Store, verifier *gatewayidentity.Verifier, monitor *health.Monitor, eligible store.Eligibility) (http.Handler, error) {
+	if cfg.TelegramEnabled && (eligible == nil || storage == nil || storage.Telegram == nil) {
+		return nil, errors.New("Telegram requires eligibility and a configured service")
+	}
 	if cfg.SchedulingEnabled && eligible == nil {
 		return nil, errors.New("Watchtower scheduling requires Gateway eligibility")
 	}
@@ -136,6 +140,10 @@ func decode(r *http.Request, v any) bool {
 }
 func (a *Server) routes() {
 	a.connectionRoutes()
+	if a.cfg.TelegramEnabled {
+		a.mux.HandleFunc("GET /admin/telegram", a.page)
+		a.mux.HandleFunc("POST /telegram/{action}", a.telegramChange)
+	}
 	a.mux.HandleFunc("DELETE /notifications", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			IDs     []uuid.UUID
@@ -304,6 +312,8 @@ func (a *Server) changeMonitor(ctx context.Context, owner, id uuid.UUID, op stri
 }
 
 type view struct {
+	Telegram        *telegram.Settings
+	ShowBotSettings bool
 	web.Language
 	Title, Home, Account, Screen, State    string
 	User                                   identity
@@ -327,10 +337,23 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) {
 	v := view{Language: web.SelectLanguage(r.Header.Get("Accept-Language")), User: user(r), Home: a.cfg.LandingOrigin, Account: a.verifier.AccountURL(a.cfg.LandingOrigin)}
 	v.CollectionsOrigin = a.cfg.CollectionsOrigin
 	v.Scheduling = a.cfg.SchedulingEnabled
+	v.ShowBotSettings = a.cfg.TelegramEnabled && v.User.Admin
 	id, e := pathID(r, "id")
 	if e != nil {
 		failure(w, r, e)
 		return
+	}
+	if r.URL.Path == "/admin/telegram" && !v.User.Admin {
+		http.Error(w, v.T("Administrator access required."), http.StatusForbidden)
+		return
+	}
+	if a.cfg.TelegramEnabled && (r.URL.Path == "/notifications" || r.URL.Path == "/admin/telegram" || id != uuid.Nil) {
+		settings, err := a.store.Telegram.Settings(ctx, o, id)
+		if err != nil {
+			failure(w, r, err)
+			return
+		}
+		v.Telegram = &settings
 	}
 	page := 1
 	if raw := r.URL.Query().Get("page"); raw != "" {
@@ -349,6 +372,9 @@ func (a *Server) page(w http.ResponseWriter, r *http.Request) {
 		v.Screen = "list"
 		v.Title = v.T("Monitors")
 		v.Monitors, e = a.store.List(ctx, o)
+	case "/admin/telegram":
+		v.Screen = "telegram-admin"
+		v.Title = v.T("Telegram bot settings")
 	case "/notifications":
 		v.Screen = "inbox"
 		v.Title = v.T("Inbox")

@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/razzie-cloud/watchtower/internal/pipeline"
+	"github.com/razzie-cloud/watchtower/internal/telegram"
 )
 
 var (
@@ -24,6 +25,7 @@ var (
 )
 
 type Store struct {
+	Telegram  *telegram.Service
 	db        *sql.DB
 	slots     chan struct{}
 	transport http.RoundTripper
@@ -163,6 +165,9 @@ func (s *Store) ChangeSchedule(ctx context.Context, o, id uuid.UUID, op string, 
 		}
 		changed := op == "save" && !reflect.DeepEqual(in.Steps, m.Steps)
 		if changed || op == "save" && in.Name != m.Name {
+			if _, e = tx.ExecContext(ctx, "DELETE FROM telegram_rules WHERE owner=$1 AND monitor=$2", o, id); e != nil {
+				return id, e
+			}
 			if _, e = tx.ExecContext(ctx, `UPDATE collection_connections SET state='suspended',revision=revision+1 WHERE owner=$1 AND monitor=$2 AND state IN ('active','activating')`, o, id); e != nil {
 				return id, e
 			}

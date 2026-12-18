@@ -18,6 +18,8 @@ import (
 )
 
 type Config struct {
+	TelegramEnabled                               bool
+	TelegramKeyFile                               string
 	SchedulingEnabled                             bool
 	EligibilityOrigin, EligibilityTokenFile       string
 	Port, Origin, LandingOrigin, AccessGatewayURL string
@@ -49,7 +51,9 @@ func Load(args []string, env func(string) string) (Config, error) {
 	str(&c.LogLevel, "log-level", "LOG_LEVEL", "INFO")
 	str(&c.CollectionsOrigin, "collections-origin", "COLLECTIONS_ORIGIN", "")
 	str(&c.CollectionsIngestOrigin, "collections-ingest-origin", "COLLECTIONS_INGEST_ORIGIN", "")
-	var enabled string
+	var enabled, telegram string
+	str(&telegram, "telegram-enabled", "TELEGRAM_ENABLED", "false")
+	str(&c.TelegramKeyFile, "telegram-key-file", "TELEGRAM_KEY_FILE", "")
 	str(&enabled, "scheduling-enabled", "SCHEDULING_ENABLED", "false")
 	str(&c.EligibilityOrigin, "eligibility-origin", "ELIGIBILITY_ORIGIN", "")
 	str(&c.EligibilityTokenFile, "eligibility-token-file", "ELIGIBILITY_TOKEN_FILE", "")
@@ -81,9 +85,13 @@ func Load(args []string, env func(string) string) (Config, error) {
 	if err != nil {
 		return c, errors.New("SCHEDULING_ENABLED must be a boolean")
 	}
-	if c.SchedulingEnabled && (!validOrigin(c.EligibilityOrigin) || !strings.HasPrefix(c.EligibilityOrigin, "http://") ||
+	c.TelegramEnabled, err = strconv.ParseBool(telegram)
+	if err != nil || c.TelegramEnabled && (c.TelegramKeyFile == "" || c.TelegramKeyFile == c.EligibilityTokenFile) {
+		return c, errors.New("set TELEGRAM_ENABLED to a boolean and provide a separate TELEGRAM_KEY_FILE when enabled")
+	}
+	if (c.SchedulingEnabled || c.TelegramEnabled) && (!validOrigin(c.EligibilityOrigin) || !strings.HasPrefix(c.EligibilityOrigin, "http://") ||
 		c.EligibilityOrigin == c.Origin || c.EligibilityTokenFile == "") {
-		return c, errors.New("scheduling requires a private HTTP eligibility origin and token file")
+		return c, errors.New("scheduling or Telegram requires a private HTTP eligibility origin and token file")
 	}
 	c.LogLevel = strings.ToUpper(c.LogLevel)
 	if (c.CollectionsOrigin == "") != (c.CollectionsIngestOrigin == "") {

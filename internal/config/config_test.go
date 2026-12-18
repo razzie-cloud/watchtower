@@ -89,3 +89,22 @@ func TestCollectionsConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramWithoutScheduling(t *testing.T) {
+	v := validEnv()
+	v["TELEGRAM_ENABLED"] = "true"
+	v["TELEGRAM_KEY_FILE"] = "/secrets/key"
+	load := func() (Config, error) { return Load(nil, func(k string) string { return v[k] }) }
+	if _, err := load(); err == nil {
+		t.Fatal("missing eligibility accepted")
+	}
+	v["ELIGIBILITY_ORIGIN"] = "http://gateway:8081"
+	v["ELIGIBILITY_TOKEN_FILE"] = v["TELEGRAM_KEY_FILE"]
+	if _, err := load(); err == nil {
+		t.Fatal("shared key accepted")
+	}
+	v["ELIGIBILITY_TOKEN_FILE"] = "/secrets/eligibility"
+	if c, err := load(); err != nil || c.SchedulingEnabled || !c.TelegramEnabled {
+		t.Fatal(err)
+	}
+}

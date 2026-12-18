@@ -21,6 +21,7 @@ import (
 	"github.com/razzie-cloud/watchtower/internal/healthcheck"
 	"github.com/razzie-cloud/watchtower/internal/logging"
 	"github.com/razzie-cloud/watchtower/internal/store"
+	"github.com/razzie-cloud/watchtower/internal/telegram"
 )
 
 func run() error {
@@ -61,18 +62,30 @@ func run() error {
 	}
 	monitor := health.New(health.Check{Name: "postgres", Ping: database.PingContext}, health.Check{Name: "gateway", Ping: identity.Ready})
 	var check store.Eligibility
-	if cfg.SchedulingEnabled {
+	if cfg.SchedulingEnabled || cfg.TelegramEnabled {
 		client, err := eligibility.New(cfg.EligibilityOrigin, cfg.EligibilityTokenFile)
 		if err != nil {
 			return logging.Wrap("schedule_eligibility", err)
 		}
 		check = client.Check
 	}
+	if cfg.TelegramEnabled {
+		storage.Telegram, err = telegram.New(database, cfg.TelegramKeyFile, check)
+		if err != nil {
+			return logging.Wrap("telegram_init", err)
+		}
+	}
 	handler, err := app.NewWithEligibility(cfg, storage, identity, monitor, check)
 	if err != nil {
 		return logging.Wrap("app_init", err)
 	}
-	if check != nil {
+	if cfg.TelegramEnabled {
+		worker, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); storage.Telegram.Run(worker) }()
+		defer func() { cancel(); <-done }()
+	}
+	if cfg.SchedulingEnabled {
 		worker, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); storage.Schedule(worker, check) }()

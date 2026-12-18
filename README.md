@@ -32,9 +32,11 @@ variables or their corresponding lowercase, hyphenated flags.
 | POSTGRES_URI, POSTGRES_PASSWORD_FILE | Direct PostgreSQL URL and optional password file |
 | POSTGRES_URI_FROM, BROKER_TOKEN_FILE, BROKER_CA_FILE | Scoped broker discovery when no direct URI is set |
 | LOG_LEVEL | DEBUG, INFO, WARN or ERROR |
+| TELEGRAM_ENABLED | Enable Telegram settings, polling and delivery, defaults to false |
+| TELEGRAM_KEY_FILE | Separate 32-byte hex encryption key shared by both replicas, required for Telegram |
 | SCHEDULING_ENABLED | Enable the schedule worker and frequency editor, defaults to false |
-| ELIGIBILITY_ORIGIN | Fixed private HTTP Gateway eligibility origin, required when scheduling is enabled |
-| ELIGIBILITY_TOKEN_FILE | Shared Gateway eligibility token file, required when scheduling is enabled |
+| ELIGIBILITY_ORIGIN | Fixed private HTTP Gateway eligibility origin, required for scheduling or Telegram |
+| ELIGIBILITY_TOKEN_FILE | Shared Gateway eligibility token file, required for scheduling or Telegram |
 
 Goose runs migrations under a PostgreSQL session lock. Back up the entire
 database as private data. Probes use a private host on the service port.
@@ -61,7 +63,7 @@ asks for confirmation and covers every page, including unread items if selected.
 With no filters it clears the entire displayed inbox. DELETE /notifications
 requires JSON with Confirm set to true and 1–1,000 notification IDs. Only the
 signed owner's selected IDs are removed. New arrivals, monitors, run history,
-baselines and delivery retries are independent of this cleanup.
+baselines and Collections retries are independent of this cleanup. Deleting an inbox item cancels its pending Telegram delivery.
 
 The v1 registry supports fetch → parse → select, optional single-field projection,
 optional compare, a condition and a final notification. Conditions support
@@ -192,4 +194,27 @@ Editing this step resets comparison and requires review of any connected
 Collections mapping. Apply migration 6 and update all replicas before using
 custom messages so older workers cannot omit the text.
 
-See the [Telegram notification proposal](docs/telegram.md) for planned bot registration and delivery.
+## Telegram
+
+After migration 8 and private Gateway setup, enable Telegram on both replicas.
+Migration 8 restores per-bot polling offsets and the test message index for
+installations that ran the early version of migration 7.
+Administrators open the **Bot settings** tab (`/admin/telegram`) to register
+a dedicated bot or rotate its token. Watchtower stores the token encrypted
+in PostgreSQL and applies changes immediately across replicas. Keep the
+token out of deployment files.
+
+Choose **Connect Telegram** beside the Inbox title. Open the private chat,
+press Start and enter the six-digit code in Watchtower. Open **Telegram
+connected** to send a test message or disconnect. Enable **Send to Telegram**
+for each saved monitor. Name and pipeline edits clear consent. You can also
+disconnect by sending /stop to the bot.
+
+The inbox keeps the original message. Telegram retries can produce duplicates
+after a timeout. Each user can have up to 100 pending notifications, which
+expire after 24 hours. Deleting an inbox item cancels its pending delivery.
+
+Disable Telegram on both replicas before rollback or restore. After a restore,
+clear `telegram_jobs`, `telegram_pending`, `telegram_links` and `telegram_status`
+in one transaction before restarting workers. Reverify the bot and ask users
+to reconnect and opt in again.

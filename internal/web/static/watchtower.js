@@ -68,23 +68,26 @@ function init() {
   const base = "/monitors" + (m.Revision ? "/" + m.ID : "");
   const form = app.querySelector("#editor");
   const field = name => form.elements.namedItem(name);
-  const feedback = app.querySelector("#feedback");
+  const dialog = app.querySelector("#telegram-dialog");
+  const feedback = () => app.querySelector(dialog?.open ? "#telegram-feedback" : "#feedback");
   const path = app.querySelector("#path");
   function error(message) {
-    feedback.hidden = false;
-    feedback.textContent = message;
-    feedback.scrollIntoView({block:"nearest"});
+    const alert = feedback();
+    alert.hidden = false;
+    alert.textContent = message;
+    alert.scrollIntoView({block:"nearest"});
   }
-  async function send(url, method, data, success) {
+  async function send(url, method, data, success, confirmChange) {
     if (app.hasAttribute("aria-busy")) return;
     app.setAttribute("aria-busy","true");
-    feedback.hidden = true;
+    feedback().hidden = true;
     if(form) form.inert = true;
     try {
       const response = await fetch(url,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(data),redirect:"error"});
       const result = await response.json();
       if (!app.isConnected) return;
       if (!response.ok) {
+        if (result.confirm && confirmChange) return setTimeout(confirmChange,0);
         const message = result.error || t("Request failed. Try again.");
         error(result.retryAt ? message + " " + t("Next available time · {time}").replace("{time}",formatTime(result.retryAt)) : message);
         if (result.run) inspect(result.run);
@@ -97,6 +100,69 @@ function init() {
   function navigate(url) {
     app.dataset.dirty = "";
     htmx.ajax("GET",url,{target:app,swap:"outerHTML"});
+  }
+  const telegram = app.querySelector("#telegram");
+  if (telegram) {
+    if (dialog) {
+      app.querySelector("#telegram-open").onclick = () => {
+        dialog.showModal();
+        const code = telegram.querySelector("#telegram-code");
+        if (!code) return;
+        if (telegram.querySelector("#telegram-confirm").hidden) telegram.querySelector("[data-telegram=connect]").click();
+        else code.focus();
+      };
+      telegram.querySelector("#telegram-close").onclick = () => dialog.close();
+    }
+    const settings = {Revision:Number(telegram.dataset.revision),Generation:telegram.dataset.generation};
+    const toggle = telegram.querySelector("#telegram-rule");
+    if (toggle) {
+      toggle.oninput = e => e.stopPropagation();
+      toggle.onchange = async () => {
+        const Enabled = toggle.checked;
+        toggle.checked = !Enabled;
+        if (Enabled && !confirm(t("Send this monitor’s name and messages, including selected values, to Telegram?"))) return;
+        await send("/telegram/rule","POST",{...settings,Monitor:m.ID,MonitorRevision:m.Revision,Enabled},()=>toggle.checked=Enabled);
+      };
+    }
+    telegram.querySelectorAll("[data-telegram]").forEach(button=>button.onclick=()=>{
+      let action = button.dataset.telegram;
+      const data = {...settings};
+      if (action==="remove") {
+        if (!confirm(t("Remove the bot and disconnect all users?"))) return;
+        action="configure";
+        data.Confirm=true;
+      } else if (action==="configure") {
+        const token=telegram.querySelector("#telegram-token");
+        data.Token=token.value.trim();
+        token.value="";
+        if (!data.Token) return error(t("Enter the BotFather token."));
+      } else if (action==="confirm") {
+        const code=telegram.querySelector("#telegram-code");
+        data.Code=code.value.trim();
+        code.value="";
+      } else if (action==="disconnect" && !confirm(t("Disconnect and discard queued messages? Sent or in-flight messages may remain."))) return;
+      const done = result=>{
+        if (action==="connect") {
+          telegram.querySelector("#telegram-link").href=result.Link;
+          const command=telegram.querySelector("#telegram-command");
+          command.value=result.Command;
+          command.onclick=()=>command.select();
+          telegram.querySelector("#telegram-start").hidden=false;
+          telegram.querySelector("#telegram-confirm").hidden=false;
+          telegram.querySelector("[data-telegram=confirm]").hidden=false;
+          telegram.querySelector("#telegram-code").value="";
+          if (dialog.open) telegram.querySelector("#telegram-link").focus();
+        } else if (action==="test") {
+          button.textContent=t("Test message queued");
+          button.disabled=true;
+        } else navigate(location.href);
+      };
+      send("/telegram/"+action,"POST",data,done,()=>{
+        if (confirm(t("Replace the bot and disconnect all users?"))) {
+          send("/telegram/configure","POST",{...data,Confirm:true},done);
+        }
+      });
+    });
   }
   const filters = app.querySelector("#filters");
   const remove = app.querySelector("#delete-matches");
@@ -224,6 +290,10 @@ function init() {
       }
       app.querySelector("#property").hidden=!field("project").checked;
       app.querySelector("#notification-message").hidden=!threshold() && field("rule").value!=="changed";
+      if (telegram) {
+        telegram.hidden=app.querySelector("#notification-message").hidden;
+        telegram.querySelector("#telegram-rule").disabled=dirty();
+      }
       app.querySelector("#threshold").hidden=!threshold();
       app.querySelector("#first").hidden=threshold();
     }

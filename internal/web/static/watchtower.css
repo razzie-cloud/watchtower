@@ -84,13 +84,14 @@ article :is(input:not([type=checkbox]),select) {height:42px;padding-block:.4rem;
 .row :is(button,[role=button]) {min-height:42px}
 pre {padding:.9rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem}
 details,#result:not(:empty) {margin-top:1rem}
-#feedback {background:var(--nav-active);color:var(--nav-ink);padding:1rem;border-radius:.5rem}
+#feedback, #telegram-feedback {background:var(--nav-active);color:var(--nav-ink);padding:1rem;border-radius:.5rem}
 #result select {max-width:100%}
 .badge.green {color:#2d695b;background:#eaf4ef}
 [data-theme="dark"] .badge.green {color:#a0dcc2;background:#203d35}
 @media(min-width:821px){aside {align-self:start;position:sticky;top:1rem}}
 @media(max-width:820px){.panels{display:flex;flex-direction:column;gap:1rem}article{padding:1rem}.page-heading h1{font-size:1.65rem}}
 @media(max-width:480px){
+  .tabs:has(a:nth-child(3)) {gap:.85rem}
   .card>.row {width:100%}
   .card>.row>* {flex:1 0 auto}
   .page-heading>[role=button] {margin-left:auto}
@@ -112,4 +113,26 @@ details,#result:not(:empty) {margin-top:1rem}
   #filters {grid-template-columns:minmax(0,1fr) auto}
   #filters label:nth-child(-n+2) {grid-column:1/-1}
   #delete-matches {margin-left:0}
+}
+
+#telegram { overflow-wrap:anywhere; margin-block:1rem; }
+[data-screen="telegram-admin"] #telegram { max-width:42rem; }
+#telegram-start, #telegram-confirm { margin:1rem 0 0; }
+#telegram input:not([type=checkbox]) { margin-bottom:.75rem; }
+#telegram label:has([role=switch]) { display:flex; align-items:center; gap:.55rem; }
+#telegram [role=switch] { margin:0; flex-shrink:0; }
+
+#telegram-open:has(svg) { color:#23664e; border-color:#479579; }
+[data-theme="dark"] #telegram-open:has(svg) { color:#a0dcc2; }
+#telegram-open svg { flex:none; }
+#telegram-dialog article { max-width:32rem; min-width:0; }
+#telegram-dialog #telegram-heading { margin:0; }
+#telegram-dialog #telegram-close { margin:0 0 0 auto; width:40px; opacity:1; }
+#telegram-dialog article > .row:first-child { margin-bottom:.75rem; }
+#telegram-dialog article > .row:last-child { margin-top:.5rem; }
+@media(max-width:420px) {
+  .page-heading:has(#telegram-open) { flex-wrap:nowrap; }
+  .page-heading:has(#telegram-open) h1 { flex:none; }
+  #telegram-open { padding:.35rem .55rem; line-height:1.2; }
+  #telegram-dialog article > .row:last-child button { width:100%; }
 }

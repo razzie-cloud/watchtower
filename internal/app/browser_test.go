@@ -39,7 +39,9 @@ func TestBrowser(t *testing.T) {
 			}
 			signer := newTestSigner(t, testOrigin)
 			signer.admin = true
-			handler, e := NewWithEligibility(config.Config{Origin: testOrigin, LandingOrigin: "https://home.example", SchedulingEnabled: true},
+			bot := newBot()
+			s.Telegram = bot.service(t, db)
+			handler, e := NewWithEligibility(config.Config{TelegramEnabled: true, Origin: testOrigin, LandingOrigin: "https://home.example", SchedulingEnabled: true},
 				s, signer.verifier, nil, func(context.Context, uuid.UUID) (bool, error) { return true, nil })
 			if e != nil {
 				t.Fatal(e)
@@ -70,23 +72,87 @@ func TestBrowser(t *testing.T) {
 			})
 			defer b.Close()
 			b.Call("Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": `window.cspErrors=[];addEventListener('securitypolicyviolation',e=>cspErrors.push(e.violatedDirective));`})
+			b.Viewport(390, 1000)
+			b.Navigate(testOrigin + "/notifications")
+			b.Run(`await wait(()=>document.querySelector('[data-ready=yes]'));
+ const header=el('header');
+ assert(!document.querySelector('#telegram-token'),'no bot form in inbox');
+ el('.tabs a[href="/admin/telegram"]').click();
+ await wait(()=>location.pathname==='/admin/telegram'&&document.querySelector('#telegram-token'));
+ assert(header===el('header'),'stable admin navigation');
+ el('#telegram-token').value='` + fakeToken + `';el('[data-telegram=configure]').click();
+ await wait(()=>document.querySelector('[data-telegram=remove]'));
+ assert(!el('#telegram-token').value&&el('#telegram').textContent.includes('@ExampleBot'),'verified bot');
+ el('a[href="/notifications"]').click();
+ await wait(()=>document.querySelector('#telegram-open'));
+ assert(!el('#telegram-dialog').open,'dialog starts closed');
+ el('#telegram-open').click();
+ assert(el('#telegram-dialog').open,'connect dialog');
+ await wait(()=>el('#telegram-command').value);
+ const first=el('#telegram-command').value;
+ el('#telegram-close').click();el('#telegram-open').click();
+ assert(el('#telegram-command').value===first&&!el('main').hasAttribute('aria-busy'),'reopen preserves link');
+ assert(el('#telegram-link').href.startsWith("https://t.me/ExampleBot?start="),"private link");`)
+			var command string
+			if err := json.Unmarshal(b.Eval("document.querySelector('#telegram-command').value"), &command); err != nil {
+				t.Fatal(err)
+			}
+			shot(t, b, "connect-"+lang, 390)
+			b.Call("Input.dispatchKeyEvent", map[string]any{"type": "keyDown", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27})
+			b.Call("Input.dispatchKeyEvent", map[string]any{"type": "keyUp", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27})
+			b.Run(`await wait(()=>!el('#telegram-dialog').open);el('#telegram-open').click();
+ assert(document.activeElement===el('#telegram-code'),'resume confirmation');`)
+			stop := runBot(t, s.Telegram)
+			bot.start(1, command)
+			msg := bot.message(t)
+			b.Run(`el('#telegram-code').value='` + msg[len(msg)-6:] + `';el('[data-telegram=confirm]').click();
+ await wait(()=>document.querySelector('[data-telegram=test]'));
+ assert(el('#telegram-open svg')&&!el('#telegram-dialog').open,'connected button after confirmation');`)
+			stop()
+			b.Navigate(testOrigin + "/monitors/" + id.String())
+			b.Run(`await wait(()=>document.querySelector('[data-ready=yes]'));window.confirm=()=>true;
+ el('#telegram-rule').click();await wait(()=>el('#telegram-rule').checked&&!el('main').hasAttribute('aria-busy'));
+ assert(!el('main').dataset.dirty,'consent persisted separately');`)
 			for _, theme := range []string{"light", "dark"} {
 				b.Call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": theme}}})
 				for _, width := range []int{320, 390, 768, 1440} {
 					b.Viewport(width, 1000)
-					for _, path := range []string{"/monitors", "/monitors/" + id.String(), "/notifications", "/monitors/" + id.String() + "/runs"} {
+					for _, path := range []string{"/monitors", "/monitors/" + id.String(), "/notifications", "/admin/telegram", "/monitors/" + id.String() + "/runs"} {
 						b.Navigate(testOrigin + path)
 						b.Run(`await wait(()=>document.querySelector('[data-ready=yes]'));assert(document.documentElement.scrollWidth<=innerWidth,'overflow');assert(cspErrors.length===0,'CSP');const rect=s=>el(s).getBoundingClientRect();const account=el('.identity-copy > .account-link').getBoundingClientRect();
+                      const tabs=[...document.querySelectorAll('.tabs a')];
+                      assert(tabs.length===3&&tabs[2].pathname==='/admin/telegram','admin tab');
+                      assert(tabs.every(a=>a.offsetTop===tabs[0].offsetTop&&a.offsetHeight===tabs[0].offsetHeight),'tab alignment');
+                      const active=tabs.filter(a=>a.hasAttribute('aria-current'));
+                      assert(active.length===1&&active[0].pathname===(location.pathname.startsWith('/monitors')?'/monitors':location.pathname),'active tab');
                       const badge=el('.identity-copy > .badge.green').getBoundingClientRect();
                       assert(badge.left>account.right&&badge.right<=innerWidth,'badge beside username');
                       assert(Math.abs(account.y+account.height/2-badge.y-badge.height/2)<1,'badge centerline');
                       const title=rect('h1'),action=document.querySelector('.page-heading [role=button]')?.getBoundingClientRect();
                       if(action&&action.top<title.bottom)assert(Math.abs(action.y+action.height/2-title.y-title.height/2)<1,'heading alignment');
                       const a=rect('.account-link'),i=rect('.identity svg');assert(Math.abs(a.y+a.height/2-i.y-i.height/2)<2,'shield alignment');if(document.querySelector('#editor')){assert(Math.abs(rect('[name=url]').left-rect('[name=accept]').left)<1,'field edge');assert(rect('[name=url]').height===rect('[name=accept]').height,'control height');assert(rect('#add-key').height===rect('#add-index').height,'button height')}`)
+						if path == "/admin/telegram" {
+							b.Run(`const token=el('#telegram-token').getBoundingClientRect(),save=el('[data-telegram=configure]').getBoundingClientRect(),remove=el('[data-telegram=remove]').getBoundingClientRect();
+ assert(token.left===save.left&&save.height===remove.height&&(save.top===remove.top||save.left===remove.left),'admin controls');
+ assert(!document.querySelector('#filters,[data-telegram=test]'),'no personal settings');`)
+							shot(t, b, fmt.Sprintf("bot-%s-%s-%d", lang, theme, width), width)
+						}
 						if path == "/notifications" {
-							b.Run(`const controls=[...document.querySelectorAll('#filters select,#filters input,#filters button')].map(e=>e.getBoundingClientRect());
+							b.Run(`const title=el('h1').getBoundingClientRect(),trigger=el('#telegram-open').getBoundingClientRect();
+ assert(title.height<42,'single-line inbox title');
+ assert(Math.abs(title.top+title.height/2-trigger.top-trigger.height/2)<1&&trigger.left>title.right,'telegram heading');
+ assert(Math.abs(trigger.right-el('#filters').getBoundingClientRect().right)<1,'trigger right edge');
+ assert(!el('#telegram-dialog').open&&el('#telegram-open svg'),'visible connection');
+ const controls=[...document.querySelectorAll('#filters select,#filters input,#filters button')].map(e=>e.getBoundingClientRect());
  assert(controls.every(r=>r.height===controls[0].height)&&controls[2].top===controls[3].top,'filter alignment');`)
 							shot(t, b, fmt.Sprintf("inbox-%s-%s-%d", lang, theme, width), width)
+							b.Run(`el('#telegram-open').focus();el('#telegram-open').click();await frame();
+ const dialog=el('#telegram-dialog');
+ assert(dialog.open&&dialog.scrollWidth<=innerWidth,'connected dialog');
+ const actions=[...document.querySelectorAll('#telegram > .row:last-child button')].map(e=>e.getBoundingClientRect());
+ assert(actions.length===2&&actions[0].height===actions[1].height&&(actions[0].top===actions[1].top||actions[0].left===actions[1].left),'telegram alignment');`)
+							shot(t, b, fmt.Sprintf("dialog-%s-%s-%d", lang, theme, width), width)
+							b.Run(`el('#telegram-close').click();assert(!el('#telegram-dialog').open&&document.activeElement===el('#telegram-open'),'focus returned');`)
 						}
 						if path == "/monitors" {
 							b.Run(`const offset=e=>{const r=document.createRange();r.selectNodeContents(e);const t=r.getBoundingClientRect(),b=e.getBoundingClientRect();return t.y+t.height/2-b.y-b.height/2;};
@@ -111,7 +177,7 @@ func TestBrowser(t *testing.T) {
 							  assert(el('aside time').textContent,'next check');
 							  f.scrollIntoView({block:'center'});await frame();`)
 							shot(t, b, fmt.Sprintf("schedule-%s-%s-%d", lang, theme, width), width)
-							b.Run(`const m=el("[name=message]"),r=el("[name=rule]").getBoundingClientRect(),a=m.getBoundingClientRect();assert(a.left===r.left&&a.width===r.width,"message alignment");m.scrollIntoView({block:"center"});await frame();`)
+							b.Run(`assert(el('#telegram-rule').checked,'consent restored');const m=el("[name=message]"),r=el("[name=rule]").getBoundingClientRect(),a=m.getBoundingClientRect();assert(a.left===r.left&&a.width===r.width,"message alignment");m.scrollIntoView({block:"center"});await frame();`)
 							shot(t, b, fmt.Sprintf("message-%s-%s-%d", lang, theme, width), width)
 							b.Run(`el('#editor button[type=submit]').scrollIntoView({block:'center'});await frame();`)
 							shot(t, b, fmt.Sprintf("actions-%s-%s-%d", lang, theme, width), width)
@@ -125,7 +191,14 @@ func TestBrowser(t *testing.T) {
 			}
 			b.Navigate(testOrigin + "/notifications")
 			b.Run(`await wait(()=>document.querySelector('[data-ready=yes]'));
- el('#filters [name=monitor]').selectedIndex=1;el('#filters [name=status]').value='unread';
+ window.confirm=()=>true;el('#telegram-open').click();el('[data-telegram=disconnect]').click();
+ await wait(()=>document.querySelector('[data-telegram=connect]'));
+ assert(!document.querySelector('#telegram-open svg')&&!el('#telegram-dialog').open,'disconnect clears status');`)
+			b.Viewport(320, 1000)
+			b.Run(`await frame();assert(el('h1').offsetHeight<42&&document.documentElement.scrollWidth<=innerWidth,'disconnected heading');`)
+			shot(t, b, "disconnected-"+lang, 320)
+			b.Viewport(1440, 1000)
+			b.Run(`el('#filters [name=monitor]').selectedIndex=1;el('#filters [name=status]').value='unread';
  el('#filters [name=days]').value='2';el('#filters button').click();
  await wait(()=>location.search.includes('days=2')&&document.querySelector('[data-ready=yes]'));
  const page=el('#inbox-page');page.value='2';page.dispatchEvent(new Event('change'));
