@@ -191,3 +191,5 @@ The rendered message stays in the inbox even after clearing run history.
 Editing this step resets comparison and requires review of any connected
 Collections mapping. Apply migration 6 and update all replicas before using
 custom messages so older workers cannot omit the text.
+
+See the [Telegram notification proposal](docs/telegram.md) for planned bot registration and delivery.
